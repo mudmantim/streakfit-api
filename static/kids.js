@@ -25,6 +25,9 @@
     // The age screen's soft anti-retry flag (FTC COPPA FAQ). Being in Kids
     // mode means this device's sign-up shows the Kids mode offer, not a form.
     var GATE_KEY = 'sf_age_gate';
+    // Not under sf_kids_: deleting Kids mode data must not re-validate a
+    // grown-up's old tab mark (app.js KIDS_EPOCH_KEY).
+    var EPOCH_KEY = 'sf_gate_epoch';
     var KEEP_DAYS = 400;
 
     // Pre-written lines only. No guilt, no "don't lose your streak", no
@@ -270,6 +273,14 @@
     // reopened from it without the password again (app.js
     // GATED_DEVICE_ASKS_FOR_PASSWORD). This clears that tab's confirmation.
     try { sessionStorage.removeItem('sf_adult_here'); } catch (e) {}
+    // Re-review R-1: a fresh random value every time Kids mode opens. Any
+    // grown-up's tab mark made before it (copied by window.open, duplicated
+    // or restored) stops counting. Stays on this device; never sent.
+    try {
+        var rnd = new Uint32Array(2);
+        crypto.getRandomValues(rnd);
+        localStorage.setItem(EPOCH_KEY, rnd[0].toString(36) + rnd[1].toString(36));
+    } catch (e) {}
 
     var moves = null;
     if (!content || !content.exercises) {

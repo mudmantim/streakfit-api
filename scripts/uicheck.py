@@ -1950,6 +1950,56 @@ def _requests(events: list[dict]) -> list[dict]:
     return out
 
 
+class _OtherTab:
+    """A second page target in the same browser (same profile and storage),
+    driven over its own CDP socket. For checks that need two tabs."""
+
+    def __init__(self, b: "Browser", target_id: str):
+        self.b, self.target_id = b, target_id
+        url = None
+        for _ in range(50):
+            with urllib.request.urlopen(f"http://127.0.0.1:{b.port}/json", timeout=2) as r:
+                for t in json.load(r):
+                    if t.get("id") == target_id:
+                        url = t.get("webSocketDebuggerUrl")
+            if url:
+                break
+            time.sleep(0.1)
+        if not url:
+            raise RuntimeError("could not attach to the second tab")
+        self.ws = _WS(url)
+        self._id = 0
+
+    @classmethod
+    def open(cls, b: "Browser", url: str) -> "_OtherTab":
+        return cls(b, b.call("Target.createTarget", url=url)["targetId"])
+
+    def js(self, expr: str):
+        self._id += 1
+        self.ws.send(json.dumps({"id": self._id, "method": "Runtime.evaluate",
+                                 "params": {"expression": expr, "returnByValue": True,
+                                            "awaitPromise": True}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == self._id:
+                return msg.get("result", {}).get("result", {}).get("value")
+
+    def close(self) -> None:
+        try:
+            self.ws.sock.close()
+        finally:
+            self.b.call("Target.closeTarget", targetId=self.target_id)
+
+
+def _new_target_at(b: "Browser", url: str, before: set) -> str | None:
+    for _ in range(50):
+        for t in b.call("Target.getTargets").get("targetInfos", []):
+            if t["type"] == "page" and t["targetId"] not in before and t["url"].startswith(url):
+                return t["targetId"]
+        time.sleep(0.1)
+    return None
+
+
 def check_kids_mode_review_fixes(b: "Browser", base: str, app) -> None:
     """Independent review of b43a292 (REVIEW_STREAKFIT_KIDS_MODE_2026-11-17.md),
     proved by behaviour in the browser rather than by reading the source:
@@ -2076,6 +2126,75 @@ def check_kids_mode_review_fixes(b: "Browser", base: str, app) -> None:
     time.sleep(3.0)
     check(b.js("!document.getElementById('dashboard-view').hidden") is True,
           "typing the password again opens the account")
+
+    def log_in_here():
+        b.js("showTab('login'); document.getElementById('login-username').value=" + json.dumps(username)
+             + "; document.getElementById('login-password').value='x';"
+             " document.getElementById('login-form').dispatchEvent(new Event('submit',{cancelable:true})); 1")
+        time.sleep(3.0)
+
+    view = ("[!document.getElementById('dashboard-view').hidden,"
+            " !document.getElementById('login-form').hidden,"
+            " !document.getElementById('login-gated-note').hidden,"
+            " localStorage.getItem('streakfit_token')]")
+
+    # Re-review R-2: a grown-up's dashboard open in one tab, Kids mode opened
+    # in another: the dashboard does not stay on show.
+    kids_tab = _OtherTab.open(b, base + "/kids")
+    time.sleep(3.0)
+    kids_tab.close()
+    time.sleep(1.0)
+    st = b.js(view)
+    check(st == [False, True, True, None],
+          "a dashboard open in another tab switches to Log In when Kids mode opens", str(st))
+
+    # Re-review R-1: a tab mark copied by window.open after Kids mode was used.
+    log_in_here()
+    check(b.js("!document.getElementById('dashboard-view').hidden") is True,
+          "(the grown-up logs in again in the first tab)")
+    b.goto(base + "/static/icons/icon.svg", wait=1.0)     # same tab, no app code listening
+    kids_tab = _OtherTab.open(b, base + "/kids")
+    time.sleep(3.0)
+    kids_tab.close()
+    check(bool(b.js("!!localStorage.getItem('streakfit_token') && sessionStorage.getItem('sf_adult_here') !== null")),
+          "(the first tab still holds its old mark and the token is still stored)")
+    before = {t["targetId"] for t in b.call("Target.getTargets").get("targetInfos", [])}
+    b.js(f"window.open({json.dumps(base + '/')}, '_blank'); 1")
+    new_id = _new_target_at(b, base + "/", before)
+    if check(bool(new_id), "window.open makes a new tab (sessionStorage copied into it)"):
+        copy = _OtherTab(b, new_id)
+        time.sleep(3.5)
+        st = copy.js(view)
+        marked = copy.js("sessionStorage.getItem('sf_adult_here')")
+        copy.close()
+        check(bool(marked), "(the new tab really did get a copy of the old mark)", str(marked))
+        check(st == [False, True, True, None],
+              "a tab opened with a copy of the old mark, after Kids mode, shows Log In "
+              "and not the dashboard", str(st))
+    b.goto(base + "/", wait=3.0)
+    st = b.js(view)
+    check(st == [False, True, True, None],
+          "and so does the first tab itself when it comes back (as a restored tab would)", str(st))
+
+    # Re-review R-2: an account call with the token gone, from a stale dashboard.
+    log_in_here()
+    b.call("Network.enable")
+    b.start_events()
+    b.js("(async()=>{localStorage.removeItem('streakfit_token'); await api('/api/teams'); return 1;})()")
+    time.sleep(1.0)
+    sent = [r for r in _requests(b.stop_events()) if "/api/" in r["url"]]
+    b.call("Network.disable")
+    st = b.js(view)
+    check(st == [False, True, True, None] and not sent,
+          "a dashboard whose token was dropped elsewhere goes to Log In on its next call, "
+          "sending nothing", str([st, sent]))
+
+    # Re-review R-4: a reload after that opens on Log In with the note, not on
+    # the Kids mode offer.
+    b.goto(base + "/", wait=3.0)
+    st = b.js(view + ".concat([document.getElementById('kids-offer').hidden])")
+    check(st == [False, True, True, None, True],
+          "a reload of that tab opens on Log In with the note, not the Kids mode offer", str(st))
     b.reset_storage()
     b.js("try{sessionStorage.clear()}catch(e){} 1")
 

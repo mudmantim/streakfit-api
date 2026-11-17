@@ -4453,6 +4453,9 @@ function fireEvent(name) {
 async function api(path, method, body) {
     method = method || 'GET';
     var token = localStorage.getItem('streakfit_token');
+    // R-2: an account screen whose token is gone (dropped in another tab) on
+    // a flagged device goes to Log In instead of failing silently.
+    if (!token && _dropStaleAccountView()) return null;
     var headers = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
 
@@ -8354,14 +8357,30 @@ function openLockedAccount(message) {
 // stored token opens the dashboard on any device.
 var GATED_DEVICE_ASKS_FOR_PASSWORD = true;
 var ADULT_HERE_KEY = 'sf_adult_here';       // sessionStorage: this tab only
+// Re-review R-1: sessionStorage is copied into tabs opened from a tab
+// (window.open, Duplicate tab) and restored with closed tabs and sessions,
+// so a mark alone could outlive a child's use of Kids mode. Every opening of
+// Kids mode writes a fresh random value here (static/kids.js), and a tab's
+// mark counts only while it holds the CURRENT value: any use of Kids mode
+// cancels every copied, duplicated or restored mark at once. Device only;
+// never sent anywhere.
+var KIDS_EPOCH_KEY = 'sf_gate_epoch';      // localStorage: this device
+var LOGIN_NOTE_KEY = 'sf_login_note';      // localStorage: R-4, this device
 
+function _kidsEpoch() {
+    try { return localStorage.getItem(KIDS_EPOCH_KEY) || '0'; } catch (e) { return '0'; }
+}
 function _adultConfirmedHere() {
-    try { return sessionStorage.getItem(ADULT_HERE_KEY) === '1'; } catch (e) { return false; }
+    try { return sessionStorage.getItem(ADULT_HERE_KEY) === 'e:' + _kidsEpoch(); } catch (e) { return false; }
 }
 function _markAdultHere(on) {
     try {
-        if (on) sessionStorage.setItem(ADULT_HERE_KEY, '1');
-        else sessionStorage.removeItem(ADULT_HERE_KEY);
+        if (on) {
+            sessionStorage.setItem(ADULT_HERE_KEY, 'e:' + _kidsEpoch());
+            localStorage.removeItem(LOGIN_NOTE_KEY);
+        } else {
+            sessionStorage.removeItem(ADULT_HERE_KEY);
+        }
     } catch (e) {}
 }
 
@@ -8375,12 +8394,45 @@ function _accountNeedsPasswordHere() {
 function _askGrownUpToLogIn() {
     _resetAccountState();
     localStorage.removeItem('streakfit_token');
+    // R-4: this device keeps opening on Log In with the note (reload, Back,
+    // Forward, other tabs) rather than on the Kids mode offer, until a
+    // grown-up logs in again. The offer stays one tap away (Register).
+    try { localStorage.setItem(LOGIN_NOTE_KEY, '1'); } catch (e) {}
+    _showLogInWithNote();
+}
+
+function _showLogInWithNote() {
     clearErrors();
     showTab('login');
     var note = document.getElementById('login-gated-note');
     if (note) note.hidden = false;
     showView('auth');
 }
+
+function _loginNoteHere() {
+    try { return localStorage.getItem(LOGIN_NOTE_KEY) === '1'; } catch (e) { return false; }
+}
+
+// Re-review R-2: a dashboard left open in another tab must not stay on show
+// once this device's account is no longer confirmed for it -- Kids mode was
+// opened somewhere (the epoch changed) or the token was dropped by another
+// tab. It switches to Log In with the note; nothing is sent.
+function _dashboardShowing() {
+    var dash = document.getElementById('dashboard-view');
+    return !!(dash && !dash.hidden) && !isGuest;
+}
+function _dropStaleAccountView() {
+    if (!GATED_DEVICE_ASKS_FOR_PASSWORD || !_ageGated() || !_dashboardShowing()) return false;
+    if (localStorage.getItem('streakfit_token') && _adultConfirmedHere()) return false;
+    _askGrownUpToLogIn();
+    return true;
+}
+window.addEventListener('storage', function (e) {
+    if (e.key === null || e.key === 'streakfit_token' || e.key === KIDS_EPOCH_KEY
+            || e.key === 'sf_age_gate') {
+        _dropStaleAccountView();
+    }
+});
 
 // Back/Forward can restore an earlier page from the browser's cache without
 // running init again; the same rule applies to it.
@@ -8402,6 +8454,8 @@ async function init() {
 
     if (localStorage.getItem('streakfit_token') && _accountNeedsPasswordHere()) {
         _askGrownUpToLogIn();
+    } else if (!localStorage.getItem('streakfit_token') && _ageGated() && _loginNoteHere()) {
+        _showLogInWithNote();      // R-4
     } else if (localStorage.getItem('streakfit_token')) {
         await loadDashboard();
         if (localStorage.getItem('streakfit_token')) {

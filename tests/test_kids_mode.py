@@ -252,7 +252,7 @@ def test_kids_mode_script_makes_no_network_call_and_reads_no_account():
         assert forbidden not in code, forbidden
     # Its only storage is under its own prefix, plus the age-screen flag.
     keys = set(re.findall(r"localStorage\.(?:get|set|remove)Item\(([^,)]+)", code))
-    assert keys <= {"STORE_KEY", "GATE_KEY", "k"}, keys
+    assert keys <= {"STORE_KEY", "GATE_KEY", "EPOCH_KEY", "k"}, keys
     assert "var STORE_KEY = 'sf_kids_v1'" in code and "var KIDS_PREFIX = 'sf_kids_'" in code
 
 
@@ -559,3 +559,13 @@ def test_nd_the_streak_themed_fact_is_not_in_kids_mode(client):
     assert not any(re.search(r"\bstreak", t, re.I) for t in texts + content["jokes"])
     # Accounts still have it; only Kids mode leaves it out.
     assert any(i.get("id") == "SF-FCT-000062" for i in streakfit_content.SERVED)
+
+
+def test_r1_a_tab_mark_counts_only_for_the_current_kids_mode_epoch():
+    """Re-review R-1 (behaviour: uicheck check_kids_mode_review_fixes)."""
+    js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    fn = js[js.index("function _adultConfirmedHere()"):js.index("function _markAdultHere(")]
+    assert "=== 'e:' + _kidsEpoch()" in fn
+    kids = _code_only((ROOT / "static" / "kids.js").read_text(encoding="utf-8"))
+    assert "crypto.getRandomValues(rnd)" in kids and "localStorage.setItem(EPOCH_KEY" in kids
+    assert "var EPOCH_KEY = 'sf_gate_epoch'" in kids     # not sf_kids_*: survives Delete
