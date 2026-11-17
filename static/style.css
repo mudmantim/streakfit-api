@@ -4635,3 +4635,5 @@ body.rickie-off #rickie-roam-help {
     display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .age-locked-actions { display: flex; flex-direction: column; gap: .5rem; }
 .age-locked-actions button { min-height: 44px; }
+.age-question-overlay .danger-actions { display: flex; gap: .5rem; }
+.age-question-overlay .danger-actions button { flex: 1; min-height: 44px; }

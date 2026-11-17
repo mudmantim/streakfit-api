@@ -320,7 +320,7 @@ def _api(base: str, path: str, method: str = "GET", token: str | None = None, bo
         return {"__status__": e.code, "body": e.read().decode(errors="replace")[:200]}
 
 
-def make_user(app, tag: str, seed_days: list[int] | None = None):
+def make_user(app, tag: str, seed_days: list[int] | None = None, age_band: str | None = "adult"):
     """Create a user directly and mint a token.
 
     Direct creation rather than POST /api/register on purpose: registration is
@@ -336,7 +336,7 @@ def make_user(app, tag: str, seed_days: list[int] | None = None):
     with app.app_context():
         # Synthetic QA accounts are adults (age policy, 2026-11-16).
         db.session.add(User(username=username, password_hash=generate_password_hash("x"),
-                            age_band="adult"))
+                            age_band=age_band))
         db.session.commit()
         row = db.session.execute(db.select(User).where(User.username == username)).scalar_one()
         token = create_access_token(identity=str(row.id), expires_delta=dt.timedelta(hours=2))
@@ -1603,6 +1603,114 @@ def check_panes_and_solo_first(b: Browser, base: str, app) -> None:
     check(all(r["t"].endswith("?") for r in rows),
           "and each one is a question", str([r["t"][:30] for r in rows]))
 
+
+
+# Visible text of an element with its <select>s removed (option labels are years).
+_NO_SELECTS = ("(()=>{const e=document.querySelector(%s); if(!e) return '';"
+               " const c=e.cloneNode(true); c.querySelectorAll('select').forEach(x=>x.remove());"
+               " return c.textContent;})()")
+
+
+def check_the_age_question(b: "Browser", base: str, app) -> None:
+    """The neutral age question (age-policy proposal, 2026-11-16).
+
+    The server enforces the policy and pytest covers it route by route. This
+    is the browser half: the sign-up question is neutral, an under-13 answer
+    creates nothing and stops this device offering sign-up, an account that
+    never answered is asked (and may say "Not now"), and a child-band
+    account sees only download / delete / log out. Adult sign-up through the
+    form is covered by check_someone_can_actually_sign_up.
+    Runs only when the server enforces the policy (the default).
+    """
+    print("\nThe age question")
+    b.goto(base + "/", wait=1.0)
+    b.reset_storage()
+    b.goto(base + "/", wait=2.0)
+    vals = b.js("(()=>{const m=document.getElementById('reg-birth-month'),"
+                " y=document.getElementById('reg-birth-year');"
+                " return m&&y ? [m.value, y.value, m.options.length, y.options.length] : null;})()")
+    if not check(bool(vals), "sign-up asks month and year of birth", str(vals)):
+        return
+    check(vals[0] == "" and vals[1] == "", "neither has a default", str(vals))
+    check(vals[2] == 13 and vals[3] == 122, "every month and 121 years are listed", str(vals))
+    text = b.js(_NO_SELECTS % "'#register-form'") or ""
+    check("13" not in text and "18" not in text, "the question names no age limit", text[:120])
+    check(bool(b.js("document.documentElement.scrollWidth <= window.innerWidth")),
+          "and fits the phone width")
+
+    # A year comfortably under 13 at any date: under-13 answers create nothing.
+    from app import User, db
+    young = f"uicheck_young_{int(time.time() * 1000) % 1000000}"
+    b.js("(()=>{document.getElementById('reg-username').value=" + json.dumps(young) + ";"
+         " document.getElementById('reg-password').value='Passw0rd!x';"
+         " document.getElementById('reg-birth-month').value='3';"
+         f" document.getElementById('reg-birth-year').value='{dt.date.today().year - 9}';"
+         " document.getElementById('register-form').dispatchEvent(new Event('submit',{cancelable:true}));"
+         " return 1;})()")
+    time.sleep(3.0)
+    if b.js("document.getElementById('register-error').textContent.indexOf('wait')>=0"):
+        bad("the under-13 sign-up hit the register rate limit; re-run after a minute")
+        return
+    st = b.js("[document.getElementById('register-form').hidden,"
+              " document.getElementById('register-unavailable').hidden,"
+              " localStorage.getItem('sf_age_gate')]")
+    check(st == [True, False, "1"], "an under-13 answer hides sign-up and says why", str(st))
+    with app.app_context():
+        made = db.session.execute(db.select(User.id).where(User.username == young)).first()
+    check(made is None, "and no account was created")
+    b.goto(base + "/", wait=2.0)
+    check(b.js("document.getElementById('register-form').hidden") is True,
+          "and this device still doesn't offer sign-up after a reload")
+    check(bool(b.js("!!document.getElementById('login-form')")), "logging in stays available")
+    b.reset_storage()
+
+    # An account from before the question.
+    _u, tok = make_user(app, "age_unknown", age_band=None)
+    b.goto(base + "/", wait=1.0)
+    b.js(f"localStorage.setItem('streakfit_token', {json.dumps(tok)})")
+    b.goto(base + "/", wait=3.0)
+    if not check(bool(b.js("!!document.querySelector('.age-question-overlay')")),
+                 "an account that never answered is asked once it opens the app"):
+        return
+    check(b.js("document.getElementById('age-birth-month').value===''"), "with no default")
+    sheet = b.js(_NO_SELECTS % "'.age-question-overlay'") or ""
+    check("13" not in sheet and "18" not in sheet, "and no age limit named", sheet[:120])
+    b.js("[...document.querySelectorAll('.age-question-overlay button')]"
+         ".find(x=>x.textContent==='Not now').click()")
+    time.sleep(1.0)
+    check(bool(b.js("!document.querySelector('.age-overlay')")), "'Not now' closes it")
+    check(bool(b.js("!document.getElementById('dashboard-view').hidden")),
+          "and today's mission is still there to do")
+    time.sleep(1.0)
+    card = b.js("(()=>{const c=document.getElementById('teams-list'); return c ? c.innerText : '';})()") or ""
+    check("birthday question" in card, "Teams says why it's unavailable and offers the question", card[:120])
+    b.js("(()=>{const x=[...document.querySelectorAll('#teams-list button')]"
+         ".find(x=>x.textContent.indexOf('birthday')>=0); if(x) x.click(); return 1;})()")
+    time.sleep(1.0)
+    check(bool(b.js("!!document.querySelector('.age-question-overlay')")), "and that button asks it again")
+    b.js("(()=>{document.getElementById('age-birth-month').value='2';"
+         " document.getElementById('age-birth-year').value='1988';"
+         " [...document.querySelectorAll('.age-question-overlay button')]"
+         ".find(x=>x.textContent==='Continue').click(); return 1;})()")
+    time.sleep(3.0)
+    check(bool(b.js("!document.querySelector('.age-overlay')")), "answering as an adult closes it")
+    check(b.js("currentUser && currentUser.age_band") == "adult", "and the account is recorded as adult")
+
+    # A child-band account.
+    _u, tok = make_user(app, "age_child", age_band="child")
+    b.reset_storage()
+    b.js(f"localStorage.setItem('streakfit_token', {json.dumps(tok)})")
+    b.goto(base + "/", wait=3.0)
+    check(bool(b.js("!!document.querySelector('.age-locked-overlay')")),
+          "a child-band account sees why it can't be used")
+    labels = b.js("[...document.querySelectorAll('.age-locked-overlay button')].map(x=>x.textContent)")
+    check(labels == ["Download my data", "Delete my account", "Log out"],
+          "and can only download its data, delete it, or log out", str(labels))
+    b.js("[...document.querySelectorAll('.age-locked-overlay button')][1].click()")
+    time.sleep(1.0)
+    check(bool(b.js("!!document.querySelector('.danger-overlay')")),
+          "'Delete my account' opens the delete sheet above it")
+    b.reset_storage()
 
 def check_someone_can_actually_sign_up(b: Browser, base: str, app) -> None:
     """The first sixty seconds, through the real form.
@@ -3593,6 +3701,7 @@ def main() -> int:
         check_panes_and_solo_first(browser, base, flask_app)
         check_brain_boost_can_be_answered(browser, base, flask_app)
         check_someone_can_actually_sign_up(browser, base, flask_app)
+        check_the_age_question(browser, base, flask_app)
         check_mission_day_label_is_the_servers(browser, base, flask_app)
         check_coming_back_after_a_while(browser, base, flask_app)
         check_discovery_types_reach_a_reader(browser, base, flask_app)

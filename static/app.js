@@ -8201,7 +8201,7 @@ function openAgeQuestion() {
     actions.className = 'danger-actions';
     var later = document.createElement('button');
     later.type = 'button';
-    later.className = 'danger-cancel age-later';
+    later.className = 'btn-secondary age-later';
     later.textContent = AGE_COPY.notNow;
     later.addEventListener('click', function () { parts.overlay.remove(); });
     var go = document.createElement('button');
@@ -8242,7 +8242,7 @@ function openLockedAccount(message) {
     actions.className = 'age-locked-actions';
     [[AGE_COPY.download, handleExportData, 'btn-primary'],
      [AGE_COPY.deleteAcct, openDeleteAccount, 'danger-confirm'],
-     [AGE_COPY.logout, function () { parts.overlay.remove(); handleLogout(); }, 'danger-cancel']
+     [AGE_COPY.logout, function () { parts.overlay.remove(); handleLogout(); }, 'btn-secondary']
     ].forEach(function (spec) {
         var b = document.createElement('button');
         b.type = 'button';
