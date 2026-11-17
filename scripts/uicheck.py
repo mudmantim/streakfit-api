@@ -1007,6 +1007,14 @@ def check_team_creator_can_hand_over_leave_and_delete(b: Browser, base: str, app
         return
     _api(base, f"/api/teams/{team['id']}/join", "POST", heir_token, {"code": team["invite_code"]})
     _api(base, "/api/me", "PATCH", heir_token, {"display_name": "Robin"})
+    # The heir joined as an adult (the age policy gates joining), and is then
+    # put back to "never answered" -- an account from before the age
+    # question -- so the unconfirmed-age refusals below still have a subject.
+    from app import User as _U, db as _db
+    with app.app_context():
+        _uid = _db.session.execute(_db.select(_U.id).where(_U.username == heir)).scalar_one()
+        _db.session.get(_U, _uid).age_band = None
+        _db.session.commit()
 
     def open_team(token):
         b.goto(base + "/", wait=1.0)
