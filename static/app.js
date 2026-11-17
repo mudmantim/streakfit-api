@@ -4763,6 +4763,9 @@ async function handleLogin(event) {
 
     if (result.status === 200) {
         localStorage.setItem('streakfit_token', result.data.access_token);
+        _markAdultHere(true);       // a password was typed in this tab (review B-2)
+        var gatedNote = document.getElementById('login-gated-note');
+        if (gatedNote) gatedNote.hidden = true;
         document.getElementById('login-form').reset();
         await loadDashboard();
         showView('dashboard');
@@ -4889,6 +4892,7 @@ function _resetAccountState() {
 function handleLogout() {
     _resetAccountState();
     localStorage.removeItem('streakfit_token');
+    _markAdultHere(false);
     clearErrors();
     showTab('login');
     showView('auth');
@@ -8202,10 +8206,19 @@ function _hideKidsModeOffer() {
 
 // The same rule as the server's _age_band_from_birth: during the birth month
 // the birthday is assumed not to have happened yet (the safe direction).
+// Review B-1 (2026-11-17): the server counts in UTC and this device in its
+// own time zone, so near a month boundary they can disagree. Under 13 by
+// EITHER date counts as under 13 here, so this page is never less careful
+// than the server and an under-13 answer never sends the typed name and
+// password.
+function _ageOn(year, month, birth) {
+    return year - birth.year - (month <= birth.month ? 1 : 0);
+}
 function _isUnder13(birth) {
     var now = new Date();
-    var age = now.getFullYear() - birth.year - ((now.getMonth() + 1) <= birth.month ? 1 : 0);
-    return age < 13;
+    var local = _ageOn(now.getFullYear(), now.getMonth() + 1, birth);
+    var utc = _ageOn(now.getUTCFullYear(), now.getUTCMonth() + 1, birth);
+    return local < 13 || utc < 13;
 }
 
 function _enterKidsModeOffer(message) {
@@ -8329,6 +8342,54 @@ function openLockedAccount(message) {
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
+// ── A grown-up's account on a device flagged under 13 (review B-2) ───────────
+// A device that answered under 13 (sf_age_gate) may also be a family device a
+// grown-up signs in on. On such a device the app never opens an account just
+// because a token is stored: the grown-up types their password again in this
+// tab first. So "Leave Kids mode" (or Back/Forward, or a reload after a child
+// has used the tab) lands on Log In, never on someone's dashboard. Kids mode
+// clears the per-tab confirmation when it opens.
+//
+// OWNER SWITCH (Tim): set to false to restore the previous behaviour, where a
+// stored token opens the dashboard on any device.
+var GATED_DEVICE_ASKS_FOR_PASSWORD = true;
+var ADULT_HERE_KEY = 'sf_adult_here';       // sessionStorage: this tab only
+
+function _adultConfirmedHere() {
+    try { return sessionStorage.getItem(ADULT_HERE_KEY) === '1'; } catch (e) { return false; }
+}
+function _markAdultHere(on) {
+    try {
+        if (on) sessionStorage.setItem(ADULT_HERE_KEY, '1');
+        else sessionStorage.removeItem(ADULT_HERE_KEY);
+    } catch (e) {}
+}
+
+// True when a stored account must not be opened without a fresh password.
+function _accountNeedsPasswordHere() {
+    return GATED_DEVICE_ASKS_FOR_PASSWORD && _ageGated() && !_adultConfirmedHere();
+}
+
+// Sign this tab out of the stored account and show Log In with a short note.
+// Nothing is sent: the token is simply dropped, as Log out does.
+function _askGrownUpToLogIn() {
+    _resetAccountState();
+    localStorage.removeItem('streakfit_token');
+    clearErrors();
+    showTab('login');
+    var note = document.getElementById('login-gated-note');
+    if (note) note.hidden = false;
+    showView('auth');
+}
+
+// Back/Forward can restore an earlier page from the browser's cache without
+// running init again; the same rule applies to it.
+window.addEventListener('pageshow', function (e) {
+    if (!e.persisted || !_accountNeedsPasswordHere()) return;
+    var dash = document.getElementById('dashboard-view');
+    if (localStorage.getItem('streakfit_token') || (dash && !dash.hidden)) _askGrownUpToLogIn();
+});
+
 async function init() {
     _fillBirthSelects('reg-birth-month', 'reg-birth-year');
     if (_ageGated()) _showKidsModeOffer();
@@ -8339,7 +8400,9 @@ async function init() {
         window.history.replaceState(null, '', window.location.pathname);
     }
 
-    if (localStorage.getItem('streakfit_token')) {
+    if (localStorage.getItem('streakfit_token') && _accountNeedsPasswordHere()) {
+        _askGrownUpToLogIn();
+    } else if (localStorage.getItem('streakfit_token')) {
         await loadDashboard();
         if (localStorage.getItem('streakfit_token')) {
             showView('dashboard');

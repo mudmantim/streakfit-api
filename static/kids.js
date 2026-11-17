@@ -266,6 +266,10 @@
     }
 
     try { localStorage.setItem(GATE_KEY, '1'); } catch (e) {}
+    // Review B-2: once a child is using this tab, a grown-up's account is not
+    // reopened from it without the password again (app.js
+    // GATED_DEVICE_ASKS_FOR_PASSWORD). This clears that tab's confirmation.
+    try { sessionStorage.removeItem('sf_adult_here'); } catch (e) {}
 
     var moves = null;
     if (!content || !content.exercises) {

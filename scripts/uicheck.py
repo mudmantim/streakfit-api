@@ -1926,6 +1926,160 @@ def check_kids_mode(b: "Browser", base: str, app) -> None:
     b.reset_storage()
 
 
+# A device clock frozen at 2026-11-30T20:00Z: 1 December, 05:00 in Tokyo.
+_FROZEN_CLOCK = """(()=>{const F=Date.UTC(2026,10,30,20,0,0);const R=Date;
+function D(...a){ if(!(this instanceof D)) return new R(F).toString(); return a.length ? new R(...a) : new R(F); }
+D.prototype=R.prototype; D.now=()=>F; D.UTC=R.UTC; D.parse=R.parse; window.Date=D;})();"""
+
+
+def _requests(events: list[dict]) -> list[dict]:
+    """[{method, url, auth}] for every request the page sent."""
+    extra: dict = {}
+    for e in events:
+        if e.get("method") == "Network.requestWillBeSentExtraInfo":
+            extra.setdefault(e["params"]["requestId"], {}).update(
+                {k.lower(): v for k, v in e["params"].get("headers", {}).items()})
+    out = []
+    for e in events:
+        if e.get("method") != "Network.requestWillBeSent":
+            continue
+        r = e["params"]["request"]
+        h = {**{k.lower(): v for k, v in r.get("headers", {}).items()},
+             **extra.get(e["params"]["requestId"], {})}
+        out.append({"method": r["method"], "url": r["url"], "auth": bool(h.get("authorization"))})
+    return out
+
+
+def check_kids_mode_review_fixes(b: "Browser", base: str, app) -> None:
+    """Independent review of b43a292 (REVIEW_STREAKFIT_KIDS_MODE_2026-11-17.md),
+    proved by behaviour in the browser rather than by reading the source:
+
+    B-1  east of UTC, at the start of a month, an under-13 answer still sends
+         nothing (the device and the server disagree about the month);
+    B-2  on a device flagged under 13, "Leave Kids mode", Back and Forward
+         never open a grown-up's signed-in account without the password;
+    S-1  a flagged, signed-out page sends no analytics event at all.
+    """
+    print("\nKids mode: review fixes")
+
+    # B-1 ------------------------------------------------------------------
+    b.goto(base + "/", wait=1.0)
+    b.reset_storage()
+    b.call("Emulation.setTimezoneOverride", timezoneId="Asia/Tokyo")
+    clock = b.call("Page.addScriptToEvaluateOnNewDocument", source=_FROZEN_CLOCK)
+    try:
+        b.goto(base + "/", wait=2.0)
+        when = b.js("[new Date().getDate(), new Date().getMonth()+1, new Date().getUTCDate(),"
+                    " Intl.DateTimeFormat().resolvedOptions().timeZone]")
+        check(when == [1, 12, 30, "Asia/Tokyo"],
+              "the device thinks it is 1 December in Tokyo (30 November in UTC)", str(when))
+        b.call("Network.enable")
+        b.start_events()
+        b.js("(()=>{document.getElementById('reg-username').value='uicheck_skew_child';"
+             " document.getElementById('reg-password').value='SkewSecretPw!1';"
+             " document.getElementById('reg-birth-month').value='11';"
+             " document.getElementById('reg-birth-year').value='2013';"
+             " document.getElementById('register-form').dispatchEvent(new Event('submit',{cancelable:true}));"
+             " return 1;})()")
+        time.sleep(2.5)
+        sent = _requests(b.stop_events())
+        b.call("Network.disable")
+        check(not [r for r in sent if "/api/register" in r["url"]],
+              "an answer that is 13 by the local date but 12 by UTC sends no sign-up request",
+              str([(r["method"], r["url"]) for r in sent]))
+        check(not [r for r in sent if r["method"] != "GET"], "nor anything else",
+              str([(r["method"], r["url"]) for r in sent]))
+        check(b.js("[document.getElementById('kids-offer').hidden,"
+                   " document.getElementById('reg-password').value]") == [False, ""],
+              "and the Kids mode offer is shown, the typed password cleared")
+    finally:
+        b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=clock["identifier"])
+        b.call("Emulation.setTimezoneOverride", timezoneId="")
+    b.goto(base + "/", wait=1.0)
+    b.reset_storage()
+
+    # S-1: no analytics from a flagged, signed-out page -------------------
+    b.js("localStorage.setItem('sf_age_gate','1'); 1")
+    b.goto(base + "/", wait=2.0)
+    b.call("Network.enable")
+    b.start_events()
+    b.js("fireEvent('uicheck_gated_probe'); fireEvent('install_prompt_shown');"
+         " fireEvent('guest_start'); 1")
+    time.sleep(1.5)
+    gated = [r for r in _requests(b.stop_events()) if "/api/events" in r["url"]]
+    check(not gated, "a flagged, signed-out page sends no analytics event, whatever fires it",
+          str(gated))
+    b.js("localStorage.removeItem('sf_age_gate'); 1")
+    b.start_events()
+    b.js("fireEvent('uicheck_ungated_probe'); 1")
+    time.sleep(1.5)
+    ungated = [r for r in _requests(b.stop_events()) if "/api/events" in r["url"]]
+    b.call("Network.disable")
+    check(len(ungated) == 1 and ungated[0]["method"] == "POST",
+          "(the same call on an unflagged page does send one, so the check can see it)",
+          str(ungated))
+    b.reset_storage()
+
+    # B-2 ------------------------------------------------------------------
+    username, _tok = make_user(app, "gated_adult")
+    b.js("localStorage.setItem('sf_age_gate','1'); 1")
+    b.goto(base + "/", wait=2.0)
+    b.js("showTab('login'); document.getElementById('login-username').value=" + json.dumps(username)
+         + "; document.getElementById('login-password').value='x';"
+         " document.getElementById('login-form').dispatchEvent(new Event('submit',{cancelable:true})); 1")
+    time.sleep(3.0)
+    check(b.js("!document.getElementById('dashboard-view').hidden") is True,
+          "a grown-up can still log in with their password on a flagged device")
+    b.goto(base + "/", wait=3.0)
+    check(b.js("!document.getElementById('dashboard-view').hidden") is True,
+          "and stays in on a reload of the same tab")
+    b.goto(base + "/kids", wait=2.0)
+    b.call("Network.enable")
+    b.start_events()
+    b.js("document.getElementById('kids-leave').click(); 1")
+    time.sleep(3.0)
+
+    def state():
+        return b.js("[location.pathname, !document.getElementById('dashboard-view').hidden,"
+                    " !document.getElementById('login-form').hidden,"
+                    " localStorage.getItem('streakfit_token')]")
+
+    st = state()
+    check(st == ["/", False, True, None],
+          "'Leave Kids mode' lands on Log In, not the grown-up's dashboard", str(st))
+    check(b.js("!document.getElementById('login-gated-note').hidden") is True,
+          "with a note asking a grown-up to log in again")
+    b.js("history.back(); 1")
+    time.sleep(2.0)
+    b.js("history.back(); 1")          # the entry that showed the dashboard
+    time.sleep(3.0)
+    st_back = state()
+    check(st_back[1] is False and st_back[3] is None,
+          "Back to the page that showed the dashboard does not show it", str(st_back))
+    b.js("history.forward(); 1")
+    time.sleep(2.0)
+    b.js("history.forward(); 1")
+    time.sleep(3.0)
+    st_fwd = state()
+    check(st_fwd[1] is False and st_fwd[3] is None, "nor does Forward", str(st_fwd))
+    sent = _requests(b.stop_events())
+    b.call("Network.disable")
+    check(not [r for r in sent if r["auth"]],
+          "no request after Leave carries the grown-up's token",
+          str([(r["method"], r["url"]) for r in sent if r["auth"]]))
+    check(not [r for r in sent if "/api/" in r["url"]],
+          "and no account call is made at all before a grown-up logs in",
+          str([(r["method"], r["url"]) for r in sent if "/api/" in r["url"]]))
+    b.js("showTab('login'); document.getElementById('login-username').value=" + json.dumps(username)
+         + "; document.getElementById('login-password').value='x';"
+         " document.getElementById('login-form').dispatchEvent(new Event('submit',{cancelable:true})); 1")
+    time.sleep(3.0)
+    check(b.js("!document.getElementById('dashboard-view').hidden") is True,
+          "typing the password again opens the account")
+    b.reset_storage()
+    b.js("try{sessionStorage.clear()}catch(e){} 1")
+
+
 def check_a_locked_member_is_hidden_from_the_team(b: "Browser", base: str, app) -> None:
     """Review C-1: once a member's band is child (locked), their teammates
     see nothing of them -- not on the roster, not in the history, not in the
@@ -3971,6 +4125,7 @@ def main() -> int:
         check_someone_can_actually_sign_up(browser, base, flask_app)
         check_the_age_question(browser, base, flask_app)
         check_kids_mode(browser, base, flask_app)
+        check_kids_mode_review_fixes(browser, base, flask_app)
         check_a_locked_member_is_hidden_from_the_team(browser, base, flask_app)
         check_mission_day_label_is_the_servers(browser, base, flask_app)
         check_coming_back_after_a_while(browser, base, flask_app)

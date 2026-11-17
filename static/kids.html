@@ -13,8 +13,10 @@
     <!-- Kids mode (Route B, packet section 13/14). This page sends NOTHING to
          the server: no fetch, no forms, no text boxes, no account, no
          analytics. Progress lives in this browser's localStorage only. The
-         server serves it with connect-src 'none' (app.py kids_mode), so the
-         browser refuses any network call a later edit might add. -->
+         server serves it with connect-src 'none' and form-action 'none'
+         (app.py kids_mode), so the browser refuses fetch, XHR, sendBeacon,
+         WebSocket, EventSource and form posts. Same-origin images, links and
+         navigations are NOT blocked by it: the tests on kids.js guard those. -->
     <header class="kids-header">
         <img id="kids-rickie" class="kids-rickie" src="/static/rickie_happy.svg"
              alt="Rickie" width="72" height="72">

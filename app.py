@@ -3947,10 +3947,12 @@ def privacy_page():
 #   * no account, no username, no password, no email;
 #   * progress is kept in this browser's localStorage only (static/kids.js);
 #   * the page makes NO call to /api/: everything it shows is embedded in the
-#     page below, and its Content-Security-Policy says connect-src 'none', so
-#     the browser itself refuses fetch, XHR, sendBeacon, WebSocket and
-#     EventSource from it (and so no analytics event, not even an anonymous
-#     count);
+#     page below, and its Content-Security-Policy says connect-src 'none' and
+#     form-action 'none', so the browser itself refuses fetch, XHR,
+#     sendBeacon, WebSocket, EventSource and form posts from it (and so no
+#     analytics event, not even an anonymous count). It does NOT stop
+#     same-origin image loads, links or navigations; the source tests on
+#     static/kids.js are the guard for those;
 #   * no chat, photos, free text, Ask Rickie or any AI, teams or notifications;
 #   * this server sets no cookie, on this page or anywhere else.
 #
@@ -3962,6 +3964,11 @@ def privacy_page():
 # content-store items with min_age <= KIDS_MAX_CONTENT_AGE.
 KIDS_MAX_CONTENT_AGE = 12
 _KIDS_DISCOVERY_TYPES = ('fact', 'movement', 'riddle', 'rickie')
+# Items kept out of Kids mode although their min_age allows them. Review N-d
+# (2026-11-17): a habit/streak line ("Missing one day rarely breaks a
+# habit...") does not belong in a mode where any move counts and a gap is
+# never mentioned. Accounts still see it.
+_KIDS_EXCLUDED_IDS = frozenset({'SF-FCT-000062'})
 KIDS_PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; "
                  "img-src 'self'; connect-src 'none'; form-action 'none'; "
                  "base-uri 'none'; object-src 'none'; frame-ancestors 'none'")
@@ -3983,7 +3990,8 @@ def _kids_content():
         if picks:
             exercises[category] = picks
     young = [i for i in streakfit_content.SERVED
-             if int(i.get('min_age', 99)) <= KIDS_MAX_CONTENT_AGE]
+             if int(i.get('min_age', 99)) <= KIDS_MAX_CONTENT_AGE
+             and i.get('id') not in _KIDS_EXCLUDED_IDS]
     return {
         "max_content_age": KIDS_MAX_CONTENT_AGE,
         "exercises": exercises,

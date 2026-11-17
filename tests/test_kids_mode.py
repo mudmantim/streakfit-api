@@ -504,3 +504,58 @@ def test_n6_the_migration_backfill_writes_utc_on_postgresql():
     mig = next((ROOT / "migrations" / "versions").glob("b8e3f1c5d7a2*.py")).read_text(encoding="utf-8")
     assert "timezone('utc', now())" in mig
     assert "SET age_locked_at = CURRENT_TIMESTAMP" not in mig
+
+
+# ── Review of b43a292 (REVIEW_STREAKFIT_KIDS_MODE_2026-11-17.md) ───────────
+# The behaviour is proved in a browser by scripts/uicheck.py
+# check_kids_mode_review_fixes (a UTC+ zone at a month boundary; Leave, Back
+# and Forward on a flagged device; analytics fired on a flagged page). These
+# pin the pieces that check depends on.
+
+def _under13_js():
+    js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    return js[js.index("function _ageOn("):js.index("function _enterKidsModeOffer(")]
+
+
+def test_b1_the_page_is_at_least_as_careful_as_the_server_about_the_date():
+    fn = _under13_js()
+    assert "getUTCFullYear()" in fn and "getUTCMonth()" in fn
+    assert "getFullYear()" in fn and "getMonth()" in fn
+    assert "return local < 13 || utc < 13;" in fn
+
+
+@pytest.mark.parametrize("local,utc,expected", [
+    ((2026, 12), (2026, 11), True),     # Tokyo, 1 Dec 05:00 = 30 Nov UTC: 13 locally, 12 by UTC
+    ((2026, 11), (2026, 12), True),     # the other way round (west of UTC)
+    ((2026, 12), (2026, 12), False),    # both say 13
+    ((2026, 11), (2026, 11), True),     # both say 12
+])
+def test_b1_under_13_by_either_date_counts_as_under_13(local, utc, expected):
+    """The same arithmetic as _isUnder13, against the server's own rule."""
+    birth = (11, 2013)
+    def under(year, month):
+        return appmod._age_band_from_birth(*birth, today=appmod.date(year, month, 1)) == appmod.AGE_CHILD
+    assert (under(*local) or under(*utc)) is expected
+
+
+def test_b2_a_flagged_device_asks_for_the_password_before_opening_an_account():
+    js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    assert "var GATED_DEVICE_ASKS_FOR_PASSWORD = true;" in js
+    init = js[js.index("async function init()"):js.index("document.addEventListener('DOMContentLoaded', init);")]
+    assert init.index("_accountNeedsPasswordHere()") < init.index("await loadDashboard()")
+    assert "window.addEventListener('pageshow'" in js
+    login = js[js.index("async function handleLogin("):js.index("async function handleRegister(")]
+    assert "_markAdultHere(true)" in login
+    kids = _code_only((ROOT / "static" / "kids.js").read_text(encoding="utf-8"))
+    assert "sessionStorage.removeItem('sf_adult_here')" in kids
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="login-gated-note"' in html
+
+
+def test_nd_the_streak_themed_fact_is_not_in_kids_mode(client):
+    content = _embedded_content(_kids_page(client).get_data(as_text=True))
+    texts = [d["text"] for d in content["discoveries"]]
+    assert not any("breaks a habit" in t for t in texts)
+    assert not any(re.search(r"\bstreak", t, re.I) for t in texts + content["jokes"])
+    # Accounts still have it; only Kids mode leaves it out.
+    assert any(i.get("id") == "SF-FCT-000062" for i in streakfit_content.SERVED)
