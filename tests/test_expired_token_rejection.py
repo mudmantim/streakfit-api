@@ -45,7 +45,7 @@ PROTECTED = {
     'list_teams', 'get_team', 'get_team_campfire', 'create_team_challenge', 'complete_team_challenge',
     'join_team', 'leave_team', 'remove_team_member', 'get_team_messages', 'post_team_message',
     'get_team_moments', 'upload_team_photo', 'get_team_photo', 'delete_team_photo', 'rotate_team_invite',
-    'lookup_team_by_code', 'transfer_team_ownership',
+    'lookup_team_by_code', 'transfer_team_ownership', 'set_my_age',
 }
 ADMIN = {
     'admin_list_appeals', 'admin_decide_appeal', 'admin_project_status', 'admin_list_reports',

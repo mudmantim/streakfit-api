@@ -1027,7 +1027,7 @@ def _parse_birth_month_year(data):
     if (isinstance(month, bool) or isinstance(year, bool)
             or not isinstance(month, int) or not isinstance(year, int)):
         return None
-    today = datetime.utcnow().date()
+    today = server_today()
     if not 1 <= month <= 12 or not today.year - 120 <= year <= today.year:
         return None
     if year == today.year and month > today.month:
@@ -1043,7 +1043,7 @@ def _age_band_from_birth(month, year, today=None):
     never older: a person turning 13 this month is treated as 12 until next
     month. It is the safe direction for a COPPA threshold.
     """
-    today = today or datetime.utcnow().date()
+    today = today or server_today()
     age = today.year - year - (1 if today.month <= month else 0)
     if age >= 18:
         return AGE_ADULT
@@ -1112,7 +1112,11 @@ def _child_band_ids(user_ids):
     if not ids or not _age_policy_enforced():
         return set()
     return set(db.session.execute(
-        db.select(User.id).where(User.id.in_(ids), User.age_band == AGE_CHILD)
+        db.select(User.id).where(
+            User.id.in_(ids),
+            # Normalised exactly as _age_band() does, so a band that locks
+            # an account also withholds its content (review B-2).
+            db.func.lower(db.func.trim(User.age_band)) == AGE_CHILD)
     ).scalars())
 
 
@@ -8567,15 +8571,18 @@ def _generate_team_invite_code():
 #   3. a before_flush guard (_guard_read_only_teams) refuses ANY new content
 #      row for an ownerless team, whatever code staged it (TeamReadOnly).
 #
-# There is no way back to having an owner yet: nobody's age can be confirmed
-# (P2 deferred) and the claim process (M2) is not built. So an ownerless team
+# There is no way back to having an owner yet: the claim process (M2) is not
+# built. (Since the 2026-11-16 age-policy proposal an age band CAN be
+# recorded, so a handover to a self-declared adult is now possible.) So an ownerless team
 # may stay read-only indefinitely; the notice below says so.
 
 # The export's `retention.teams_you_created` (PR #23 round 8). Says what
 # happens today, with no promise of a handover nobody can currently receive:
-# a handover needs a member confirmed as an adult (P1), and no age can be
-# confirmed yet (P2 deferred), so a team with members is left ownerless and
-# read-only (P3, P4-safety (b)). The "kept for a safety review or a legal hold"
+# a handover needs a member confirmed as an adult (P1). NOTE (2026-11-16
+# age-policy proposal): a band can now be recorded, so the "can't confirm
+# anyone's age yet" sentence below is stale. It is user-facing copy pinned by
+# tests, so it is left for owner approval (decision packet); not changed here.
+# Without an adult member a team is left ownerless and read-only (P3, P4-safety (b)). The "kept for a safety review or a legal hold"
 # clause is the delete-sheet's wording (P9), shown whether or not one exists.
 TEAMS_YOU_CREATED_EXPORT_TEXT = (
     "a team only you are in is deleted with your account or when you leave it; "
@@ -9131,8 +9138,10 @@ _SOLE_OWNER_LEAVE_WARNING = (
     "This can't be undone. Your own streak, XP and acorns stay.")
 
 # Owner decision #1 (P1): a team can only be handed to a verified adult who is
-# not suspended. Nothing records anyone's age yet (P2 deferred), so TODAY this
-# refuses every handover; the owner can leave the team with no owner instead.
+# not suspended. Since the 2026-11-16 age-policy proposal the band is recorded
+# from the neutral age question, so a handover to a member who answered as an
+# adult succeeds. The message below still says no age can be confirmed: it is
+# user-facing copy pinned by tests, left as DRAFT for owner approval.
 _NEW_OWNER_NOT_ELIGIBLE_MESSAGE = (
     "A team can only be handed to a member confirmed as an adult whose account "
     "has no restrictions. StreakFit can't confirm anyone's age yet, so for now "
@@ -9146,9 +9155,9 @@ def _eligible_team_owner(user):
     NOT adult (_age_band) -- with no live social suspension (fail closed:
     _social_suspension_for treats a lookup error as suspended). Applies to a
     manual handover (P1), a leave with a pick, and the account-deletion
-    fallback. Nothing writes `age_band` outside tests today (P2 deferred), so
-    in practice nobody is eligible and every team that loses its owner becomes
-    ownerless.
+    fallback. `age_band` is written only by the neutral age question
+    (register, POST /api/me/age); a member who never answered is not
+    eligible, and a team with no eligible member becomes ownerless.
     """
     if user is None or _age_band(user) != AGE_ADULT:
         return False
@@ -9327,8 +9336,8 @@ def transfer_team_ownership(team_id):
 
     Owner decision #1 (P1, 2026-11-14): the new owner must be a verified adult
     who is not suspended (_eligible_team_owner); anyone else is 400
-    `new_owner_not_eligible`. Nothing records anyone's age yet, so today every
-    handover is refused -- the owner can leave with `no_owner` instead.
+    `new_owner_not_eligible`. A member who has not answered the age question,
+    or answered under 18, is refused -- the owner can leave with `no_owner`.
     """
     user_id = int(get_jwt_identity())
     new_owner, bad = _new_owner_from_body(request.get_json(silent=True))
@@ -16148,11 +16157,15 @@ def bad_request(e):
 
 @app.errorhandler(403)
 def forbidden(e):
-    """Every 403 in this app comes from `_require_admin_secret`, which is the
-    only `abort(403)` and is reached only from /api/admin/* — so answering in
-    JSON cannot turn an HTML page into a wall of braces. It was returning
-    Flask's default HTML, which any client parsing the body as JSON would
-    choke on.
+    """Answers `abort(403)`, whose only caller is `_require_admin_secret`,
+    reached only from /api/admin/* -- so answering in JSON cannot turn an HTML
+    page into a wall of braces. It was returning Flask's default HTML, which
+    any client parsing the body as JSON would choke on.
+
+    Not every 403 passes through here: the age policy's refusals
+    (capability_denied from @requires_capability, account_locked from
+    _enforce_child_account_lock) and the routes' own Forbidden answers return
+    their JSON directly and never call abort(403).
 
     If an HTML route ever needs to 403, this has to learn to negotiate."""
     return jsonify({"error": "Forbidden"}), 403
