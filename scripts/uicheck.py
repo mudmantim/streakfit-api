@@ -1050,14 +1050,15 @@ def check_team_creator_can_hand_over_leave_and_delete(b: Browser, base: str, app
                    " [...e.querySelectorAll('option')].map(o=>o.textContent).join(',');})()") or ""
     check("Hand over the team" in section and "Robin" in section,
           "the creator sees 'Hand over the team' with the member to pick", section[:120])
-    # PR #23 round 8: before any tap, the section must not promise a handover
-    # that every member is refused today (nobody's age can be confirmed).
+    # PR #23 round 8, finalised 2026-11-17: before any tap, the section states
+    # who a team can be handed to (an adult answer to the age question).
     help_text = b.js("(()=>{const e=document.querySelector('.team-handover-status');"
                      " return e ? e.textContent : '';})()") or ""
-    check(help_text.startswith("A team can only be handed to a member confirmed as an adult")
-          and "so for now a handover is refused" in help_text
+    check(help_text.startswith("A team can only be handed to a member who has told "
+                               "StreakFit they are an adult")
+          and "confirm anyone" not in help_text
           and not help_text.startswith("They get"),
-          "and it says up front that a handover is refused for now", help_text[:160])
+          "and it says up front who a team can be handed to", help_text[:160])
 
     # --- leaving as creator asks who looks after it ------------------------
     b.js("document.querySelector('.team-panel-leave-row .retention-btn').click()")
@@ -1087,7 +1088,7 @@ def check_team_creator_can_hand_over_leave_and_delete(b: Browser, base: str, app
         time.sleep(pause)
         seen.append(b.js("(()=>{const n=document.querySelector('.team-panel-leave-note');"
                          " return n && !n.hidden ? n.textContent : '';})()") or "")
-    check(all("confirmed as an adult" in t and "without an owner" in t for t in seen),
+    check(all("told StreakFit they are an adult" in t and "without an owner" in t for t in seen),
           "picking an unconfirmed-age member when leaving is refused, and the reason stays visible",
           " / ".join(t[:60] for t in seen))
     still = b.js("(()=>{const w=document.querySelector('.team-panel-leave-row .team-handover');"
@@ -1108,7 +1109,7 @@ def check_team_creator_can_hand_over_leave_and_delete(b: Browser, base: str, app
     hand_over_in_ui()
     status = b.js("(()=>{const e=document.querySelector('.team-handover-status');"
                   " return e ? e.textContent : '';})()") or ""
-    check("confirmed as an adult" in status and "without an owner" in status,
+    check("told StreakFit they are an adult" in status and "without an owner" in status,
           "handing over to a member of unknown age is refused, and says why", status[:160])
 
     # --- hand over to a verified adult, then the old owner is a plain member
@@ -1706,11 +1707,72 @@ def check_the_age_question(b: "Browser", base: str, app) -> None:
     labels = b.js("[...document.querySelectorAll('.age-locked-overlay button')].map(x=>x.textContent)")
     check(labels == ["Download my data", "Delete my account", "Log out"],
           "and can only download its data, delete it, or log out", str(labels))
+    notice = b.js("(()=>{const e=document.querySelector('.age-locked-overlay .danger-body');"
+                  " return e ? e.textContent : '';})()") or ""
+    check("will be deleted after 30 days" in notice and "delete the account now" in notice
+          and "Kids mode on this device" in notice,
+          "and is told it will be deleted after 30 days, can download or delete now, "
+          "and that Kids mode is available instead",
+          notice[:200])
     b.js("[...document.querySelectorAll('.age-locked-overlay button')][1].click()")
     time.sleep(1.0)
     check(bool(b.js("!!document.querySelector('.danger-overlay')")),
           "'Delete my account' opens the delete sheet above it")
     b.reset_storage()
+
+def check_a_locked_member_is_hidden_from_the_team(b: "Browser", base: str, app) -> None:
+    """Review C-1: once a member's band is child (locked), their teammates
+    see nothing of them -- not on the roster, not in the history, not in the
+    chat, not in the member count. Hiding only: the account is not deleted."""
+    print("\nA locked member is hidden from their team")
+    parent, parent_token = make_user(app, "c1_parent")
+    kid, kid_token = make_user(app, "c1_kid")
+    created = _api(base, "/api/teams", "POST", parent_token, {"name": "UICheck Hidden"})
+    team = created.get("team")
+    if not check(bool(team), "a team to check", str(created)[:120]):
+        return
+    _api(base, f"/api/teams/{team['id']}/join", "POST", kid_token, {"code": team["invite_code"]})
+    _api(base, "/api/me", "PATCH", kid_token, {"display_name": "Pipkin"})
+    _api(base, f"/api/teams/{team['id']}/messages", "POST", kid_token, {"body": "pipkin was here"})
+    before = _api(base, f"/api/teams/{team['id']}", token=parent_token)
+    check(before.get("member_count") == 2, "before the lock the team has two members",
+          str(before.get("member_count")))
+
+    from app import User, db
+    kid_id = _api(base, "/api/me", token=kid_token).get("id")
+    with app.app_context():
+        row = db.session.get(User, kid_id)
+        row.age_band = "child"
+        row.age_locked_at = dt.datetime.utcnow()
+        db.session.commit()
+
+    b.goto(base + "/", wait=1.0)
+    b.reset_storage()
+    b.js(f"localStorage.setItem('streakfit_token', {json.dumps(parent_token)})")
+    b.goto(base + "/", wait=3.0)
+    go_to_pane(b, "team")
+    cards = b.js("JSON.stringify([...document.querySelectorAll('.team-card')].map(e=>e.innerText))") or ""
+    b.js("(()=>{const btn=[...document.querySelectorAll('button')]"
+         ".find(b=>b.textContent.trim()==='Open'); if(btn) btn.click(); return 1;})()")
+    time.sleep(2.5)
+    roster = b.js("(()=>{const e=document.querySelector('.team-roster');"
+                  " return e ? e.innerText : '';})()") or ""
+    check(bool(roster.strip()) and "Pipkin" not in roster,
+          "the roster no longer shows the locked member", roster[:140])
+    page = b.js("document.body.innerText") or ""
+    check("Pipkin" not in page and "pipkin was here" not in page,
+          "and nothing on the teammate's screen names them or shows their message",
+          "found" if "Pipkin" in page else "")
+    check("Pipkin" not in cards, "nor does the team card", cards[:120])
+    after = _api(base, f"/api/teams/{team['id']}", token=parent_token)
+    check(after.get("member_count") == 1 and all(m.get("user_id") != kid_id
+                                                for m in after.get("members", [])),
+          "and the team counts one member", str(after.get("member_count")))
+    with app.app_context():
+        check(db.session.get(User, kid_id) is not None,
+              "and the locked account itself still exists (hiding is not deletion)")
+    b.reset_storage()
+
 
 def check_someone_can_actually_sign_up(b: Browser, base: str, app) -> None:
     """The first sixty seconds, through the real form.
@@ -3702,6 +3764,7 @@ def main() -> int:
         check_brain_boost_can_be_answered(browser, base, flask_app)
         check_someone_can_actually_sign_up(browser, base, flask_app)
         check_the_age_question(browser, base, flask_app)
+        check_a_locked_member_is_hidden_from_the_team(browser, base, flask_app)
         check_mission_day_label_is_the_servers(browser, base, flask_app)
         check_coming_back_after_a_while(browser, base, flask_app)
         check_discovery_types_reach_a_reader(browser, base, flask_app)

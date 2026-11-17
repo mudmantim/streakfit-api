@@ -51,6 +51,7 @@ ADMIN = {
     'admin_list_appeals', 'admin_decide_appeal', 'admin_project_status', 'admin_list_reports',
     'admin_report_detail', 'admin_report_action', 'admin_legal_hold', 'admin_photo_evidence', 'admin_stats',
     'admin_system_health', 'admin_verify_start', 'admin_verify_history', 'admin_verify_status',
+    'admin_list_locked_accounts', 'admin_delete_locked_account',     # child-safety L-1
 }
 PUBLIC = {
     'frontend', 'admin_dashboard',      # HTML shells; /admin's data comes only from ADMIN routes

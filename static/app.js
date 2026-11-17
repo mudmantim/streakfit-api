@@ -2001,10 +2001,9 @@ function _buildTeamMemberPicker(data, idSuffix, labelText, withNobody) {
 // "Hand over the team": the creator gives the team (and its Remove / Rotate
 // Code powers) to another member and stays in it. Two taps, like every other
 // action here that cannot be taken back by the person doing it.
-var HANDOVER_HELP_TEXT = 'A team can only be handed to a member confirmed as an adult ' +
-    'whose account has no restrictions. StreakFit can\'t confirm anyone\'s age yet, ' +
-    'so for now a handover is refused. If one goes through, they get Remove and ' +
-    'Rotate Code and you stay in the team.';
+var HANDOVER_HELP_TEXT = 'A team can only be handed to a member who has told StreakFit ' +
+    'they are an adult and whose account has no restrictions. The new owner gets ' +
+    'Remove and Rotate Code, and you stay in the team.';
 
 function _buildHandOverSection(data) {
     var wrap = document.createElement('div');
@@ -4882,7 +4881,7 @@ function handleLogout() {
 async function loadDashboard() {
     await loadUserPreferences();
     if (currentUser && currentUser.account_locked) {
-        openLockedAccount();
+        openLockedAccount(currentUser.account_locked_message);
         return;
     }
     if (currentUser && currentUser.age_required) openAgeQuestion();
@@ -8098,8 +8097,10 @@ async function handleCheckIn(id, btn) {
 // ── Age question (Route A proposal, 2026-11-16) ─────────────────────────────
 // Neutral by design: month and year, no default, every year listed, no hint
 // of an age limit, the same wording at sign-up and for existing accounts.
-// The server decides everything; nothing here is a control. ALL COPY IS
-// DRAFT pending owner approval (STREAKFIT_CHILD_SAFETY_DECISIONS.md).
+// The server decides everything; nothing here is a control. Copy approved
+// by the owner on 2026-11-17 (STREAKFIT_CHILD_SAFETY_DECISIONS.md, decision 8).
+// The locked sheet shows the server's own wording (account_locked_message,
+// which carries the retention window); `locked` is only its fallback.
 var AGE_COPY = {
     question: 'When were you born?',
     title: 'One quick question',
@@ -8111,9 +8112,11 @@ var AGE_COPY = {
     notNow: 'Not now',
     answerNow: 'Answer the birthday question',
     featureUnavailable: "This part of StreakFit isn't available on your account.",
+    // TODO(Route B, packet section 13): NOT FINAL. Becomes an offer of
+    // on-device Kids mode in the Kids mode follow-up; left as-is for now.
     signupUnavailable: "Sorry, you can't create a StreakFit account. You can still try today's mission without an account.",
     lockedTitle: "This account can't be used",
-    locked: "StreakFit accounts are for people aged 13 and over, so this account can't be used. You can download your data or delete the account.",
+    locked: "StreakFit accounts are for people aged 13 and over, so this account can't be used and will be deleted after 30 days. You can download your data or delete the account now. Kids mode on this device is available instead.",
     download: 'Download my data',
     deleteAcct: 'Delete my account',
     logout: 'Log out'

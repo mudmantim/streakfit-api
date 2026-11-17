@@ -112,7 +112,8 @@ def test_m1_round_trips_on_postgres_and_refuses_while_a_team_is_ownerless(scratc
                                  "false) returning id")).scalar()
             c.execute(text("insert into team (name, created_by_user_id, created_at) "
                            "values ('kept', :u, now())"), {'u': uid})
-        up = _flask_db(url, 'upgrade')
+        # To M1 itself: the later head (b8e3f1c5d7a2) would be downgraded through.
+        up = _flask_db(url, 'upgrade', 'a1c4e0f2b7d9')
         assert up.returncode == 0, up.stderr[-2000:]
         assert _version(engine) == 'a1c4e0f2b7d9' and _owner_nullable(engine) == 'YES'
         # No backfill: the existing team keeps its owner.
@@ -129,7 +130,7 @@ def test_m1_round_trips_on_postgres_and_refuses_while_a_team_is_ownerless(scratc
         down = _flask_db(url, 'downgrade', 'd4f1b6e2a9c3')
         assert down.returncode == 0, down.stderr[-2000:]
         assert _version(engine) == 'd4f1b6e2a9c3' and _owner_nullable(engine) == 'NO'
-        assert _flask_db(url, 'upgrade').returncode == 0
+        assert _flask_db(url, 'upgrade', 'a1c4e0f2b7d9').returncode == 0
         assert _owner_nullable(engine) == 'YES'
     finally:
         engine.dispose()

@@ -223,24 +223,26 @@ def test_the_service_worker_never_serves_a_cached_policy():
     assert "const CACHE = 'streakfit-v1018';" in sw
 
 
-# ── PR #23 round 8: no promise of a handover nobody can receive today ──────
-# Owner decision #1 (P1): a team can only be handed to a member confirmed as
-# an adult and not suspended; nobody's age can be confirmed yet, so every
-# handover is refused, and a team with members is left ownerless and
-# read-only (P3, P4-safety (b)); P9 keeps a reported solo team ownerless.
+# ── PR #23 round 8: no promise of a handover nobody can receive ────────────
+# Owner decision #1 (P1): a team can only be handed to a member who is an
+# adult and not suspended. Owner decision 9 (2026-11-17): an adult answer to
+# the age question counts. Without such a member a team with members is left
+# ownerless and read-only (P3, P4-safety (b)); P9 keeps a reported solo team
+# ownerless. Copy finalised from the child-safety packet's section 9 draft.
 
 _TEAMS_YOU_CREATED = (
     "a team only you are in is deleted with your account or when you leave it; "
     "if any of it has to be kept for a safety review or a legal hold, it is kept "
     "only until that ends and then deleted. A team with other people in it can "
-    "only be handed to a member confirmed as an adult whose account has no "
-    "restrictions. StreakFit can't confirm anyone's age yet, so for now such a "
-    "team is left without an owner when you leave it, which you need to do before "
+    "only be handed to a member who has told StreakFit they are an adult and "
+    "whose account has no restrictions. When you leave such a team you hand it "
+    "to one of them or leave it without an owner, which you need to do before "
     "you can delete your account; a team you created and have already left is "
-    "left without an owner in the same way when you delete your account. A team "
-    "with no owner is read-only: its members can still read it, report a problem, "
-    "delete photos they shared, leave it and delete their accounts, and it may "
-    "stay like that with no end date")
+    "handed to the longest-standing such member when you delete your account, "
+    "or left without an owner if there is none. A team with no owner is "
+    "read-only: its members can still read it, report a problem, delete photos "
+    "they shared, leave it and delete their accounts, and it may stay like that "
+    "with no end date")
 
 _STALE_PROMISES = ('handed to the member you choose', 'Hand over the team, or Leave Team',
                    'choose who looks after it (', 'They get Remove and Rotate Code. You stay')
@@ -258,8 +260,8 @@ def test_round8_the_export_does_not_promise_a_handover(client):
 
 def test_round8_the_export_handover_rule_matches_the_server_refusal():
     """The export and the refusal shown on a handover say the same rule."""
-    rule = ("can only be handed to a member confirmed as an adult whose account "
-            "has no restrictions")
+    rule = ("can only be handed to a member who has told StreakFit they are an "
+            "adult and whose account has no restrictions")
     assert rule in A._NEW_OWNER_NOT_ELIGIBLE_MESSAGE
     assert rule in A.TEAMS_YOU_CREATED_EXPORT_TEXT
 
@@ -272,10 +274,11 @@ def test_round8_the_privacy_draft_describes_ownerless_teams(client, published):
         "to be kept for a safety review or a legal hold, it is kept only until that "
         "ends and then deleted. If other people are still in it, open the team and "
         "use Leave Team before you delete your account. A team can only be handed to "
-        "a member confirmed as an adult whose account has no restrictions. StreakFit "
-        "can't confirm anyone's age yet, so for now Leave Team leaves it without an "
-        "owner. A team you created and have already left is left without an owner in "
-        "the same way when you delete your account. A team with no owner is "
+        "a member who has told StreakFit they are an adult and whose account has no "
+        "restrictions; Leave Team lets you choose one of them, or leave the team "
+        "without an owner. A team you created and have already left is handed to the "
+        "longest-standing such member when you delete your account, or left without "
+        "an owner if there is none. A team with no owner is "
         "read-only: nobody can post in it or join it, and its members can still read "
         "it, report a problem, delete photos they shared, leave it and delete their "
         "accounts. StreakFit can't give it a new owner yet, so it may stay like that "
@@ -296,13 +299,14 @@ def test_round8_the_privacy_draft_is_still_unpublished(client):
     assert r.status_code == 404 and r.get_json() == {"error": "Not found"}
 
 
-def test_round8_the_hand_over_help_text_says_it_is_refused_for_now():
+def test_round8_the_hand_over_help_text_states_the_rule():
     js = (ROOT / 'static' / 'app.js').read_text(encoding='utf-8')
-    assert ("var HANDOVER_HELP_TEXT = 'A team can only be handed to a member confirmed "
-            "as an adult ' +\n    'whose account has no restrictions. StreakFit can\\'t "
-            "confirm anyone\\'s age yet, ' +\n    'so for now a handover is refused. If "
-            "one goes through, they get Remove and ' +\n    'Rotate Code and you stay in "
-            "the team.';") in js
+    assert ("var HANDOVER_HELP_TEXT = 'A team can only be handed to a member who has "
+            "told StreakFit ' +\n    'they are an adult and whose account has no "
+            "restrictions. The new owner gets ' +\n    'Remove and Rotate Code, and you "
+            "stay in the team.';") in js
+    # Stale since the age question records an adult band (packet section 9).
+    assert "confirm anyone" not in js
     body = js[js.index('function _buildHandOverSection(data)'):]
     body = body[:body.index('\nfunction ')]
     assert 'status.textContent = HANDOVER_HELP_TEXT;' in body

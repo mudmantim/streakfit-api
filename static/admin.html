@@ -412,6 +412,15 @@
     <div id="moderation-detail" hidden></div>
   </section>
 
+  <!-- Locked under-13 accounts (child-safety review L-1, FTC COPPA FAQ H.6).
+       Owner decision 4: deleted by the operator after the retention window.
+       Shows ids, band and dates only -- never a name. -->
+  <section class="op-section" id="locked-accounts-section">
+    <div class="section-label">Locked accounts
+      <span class="section-sub">under-13 answers, waiting to be deleted</span></div>
+    <div id="locked-accounts"><div class="state">Enter admin secret to load.</div></div>
+  </section>
+
   <!-- Section 4: Analytics (existing dashboard, unchanged, moved below the operational sections) -->
   <section class="op-section">
     <div id="output">
@@ -1214,6 +1223,86 @@
     });
   }
 
+  // ── Locked under-13 accounts (L-1) ─────────────────────────────────
+  // Delete is two taps: the first asks the server for a dry run and says
+  // what would happen; only the second sends {"confirm": true}.
+  function loadLockedAccounts(secret) {
+    secret = secret || modSecret();
+    if (!secret) return;
+    var box = document.getElementById('locked-accounts');
+    box.innerHTML = '<div class="state">Loading…</div>';
+    apiGet(secret, '/api/admin/locked-accounts')
+      .then(function (data) {
+        var rows = data.accounts || [];
+        var head = '<div class="mod-counts"><strong>' + esc(data.total) + '</strong> locked'
+          + ' · deleted after ' + esc(data.retention_days) + ' days'
+          + ' · automatic deletion: ' + esc(data.sweep_mode)
+          + (data.policy_enforced ? '' : ' · <span class="overdue">age policy is OFF (nothing is locked)</span>')
+          + '</div>';
+        if (!rows.length) {
+          box.innerHTML = head + '<div class="state">No locked accounts.</div>';
+          return;
+        }
+        box.innerHTML = head + '<table class="mod-table"><thead><tr>'
+          + '<th>Account</th><th>Locked</th><th>Delete after</th><th>Status</th><th></th>'
+          + '</tr></thead><tbody>'
+          + rows.map(function (r) {
+              return '<tr class="' + (r.past_window ? 'is-overdue' : '') + '">'
+                + '<td class="mono">#' + esc(r.user_id) + '</td>'
+                + '<td>' + (r.locked_at ? modWhen(r.locked_at) : 'not recorded') + '</td>'
+                + '<td>' + (r.delete_after ? modWhen(r.delete_after) : '—') + '</td>'
+                + '<td>' + (r.deletion_blocked
+                    ? 'blocked: ' + esc((r.blocker_codes || []).join(', '))
+                    : (r.past_window ? '<span class="overdue">past the window</span>' : 'waiting'))
+                + '</td>'
+                + '<td><button type="button" class="mod-open" data-user="' + esc(r.user_id)
+                + '" onclick="deleteLockedAccount(this)">Delete now</button>'
+                + '<span class="mod-feedback" id="locked-fb-' + esc(r.user_id) + '"></span></td>'
+                + '</tr>';
+            }).join('')
+          + '</tbody></table>';
+      })
+      .catch(function (err) { errorState('locked-accounts', err); });
+  }
+
+  function deleteLockedAccount(btn) {
+    var secret = modSecret();
+    if (!secret) return;
+    var id = btn.dataset.user;
+    var fb = document.getElementById('locked-fb-' + id);
+    var confirmNow = btn.dataset.armed === '1';
+    btn.disabled = true;
+    fetch('/api/admin/locked-accounts/' + encodeURIComponent(id) + '/delete', {
+      method: 'POST',
+      headers: { 'X-Admin-Secret': secret, 'Content-Type': 'application/json' },
+      body: JSON.stringify(confirmNow ? { confirm: true } : {})
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        btn.disabled = false;
+        if (!res.ok) {
+          btn.dataset.armed = '';
+          btn.textContent = 'Delete now';
+          fb.textContent = ' Not deleted (' + res.status + (body.error ? ': ' + body.error : '') + ')'
+            + (body.blocker_codes ? ' — ' + body.blocker_codes.join(', ') : '') + '.';
+          return;
+        }
+        if (!confirmNow) {
+          btn.dataset.armed = '1';
+          btn.textContent = 'Tap again to delete for good';
+          fb.textContent = ' This deletes the account and everything private in it. It cannot be undone.';
+          return;
+        }
+        fb.textContent = ' Deleted.';
+        loadLockedAccounts(secret);
+      });
+    }).catch(function (err) {
+      btn.disabled = false;
+      fb.textContent = ' Failed to reach StreakFit (' + err.message + '). Nothing was changed.';
+    });
+  }
+
+  window.loadLockedAccounts = loadLockedAccounts;
+  window.deleteLockedAccount = deleteLockedAccount;
   window.loadModerationQueue = loadModerationQueue;
   window.openModerationReport = openModerationReport;
   window.submitModerationAction = submitModerationAction;
@@ -1236,6 +1325,7 @@
     loadAnalytics(secret);
     loadVerifyHistory(secret);
     loadModerationQueue(secret, 'pending');
+    loadLockedAccounts(secret);
     loadVerifyStatus(secret).then(function (data) {
       loadReleaseReadiness(secret, data);
     });

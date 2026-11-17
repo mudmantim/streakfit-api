@@ -923,15 +923,10 @@ def can(user, capability, record=False):
         # Not asked yet. Treated as a child, deliberately.
         allowed, reason = False, "age not established"
     elif band == AGE_TEEN:
-        # Teen defaults are an OWNER DECISION and are not encoded here. They
-        # are read from STREAKFIT_TEEN_CAPABILITIES (see _teen_capabilities);
-        # until the owner sets it, a teen is treated as a child for
-        # capabilities that reach outside the app, which is the safe
-        # direction to be wrong in.
-        teen_caps = _teen_capabilities()
-        if teen_caps is None:
-            allowed, reason = False, "teen policy not set"
-        elif capability in teen_caps:
+        # OWNER DECISION 3 (Tim, 2026-11-17): teams, team chat and team photos
+        # for 13-17; Ask Rickie off. Read from STREAKFIT_TEEN_CAPABILITIES,
+        # which overrides the default (see _teen_capabilities).
+        if capability in _teen_capabilities():
             allowed, reason = True, "teen default"
         else:
             allowed, reason = False, "not enabled for teens"
@@ -951,31 +946,46 @@ def can(user, capability, record=False):
     return allowed, reason
 
 
-def _teen_capabilities():
-    """The capabilities a 13-17 account holds, or None when nobody has decided.
+# OWNER DECISION 3 (Tim, 2026-11-17, decision packet section 11): a 13-17
+# account gets teams, team chat and team photos. Ask Rickie stays OFF for
+# teens until Anthropic's minor safeguards exist (child-safety prompt, AI
+# disclosure, a report button on Rickie replies) and Tim decides again.
+TEEN_DEFAULT_CAPABILITIES = frozenset({CAP_TEAMS, CAP_TEAM_CHAT, CAP_TEAM_PHOTOS})
 
-    OWNER DECISION, deliberately not a code default: STREAKFIT_TEEN_CAPABILITIES
-    is a comma-separated list of capability names ("teams,team_chat").
-    Unset (or blank) means "teen policy not set" and every capability is
-    denied, exactly as before this variable existed. "none" is an explicit
-    decision to allow nothing. Unknown names are ignored with a log line,
-    never treated as "allow everything".
+# Raw values already parsed, so an unknown name is warned about once per
+# process instead of on every gated request (review B-1).
+_TEEN_CAPS_PARSED: dict[str, frozenset[str]] = {}
+
+
+def _teen_capabilities():
+    """The capabilities a 13-17 account holds.
+
+    Unset or blank STREAKFIT_TEEN_CAPABILITIES means the owner's default,
+    TEEN_DEFAULT_CAPABILITIES. A value overrides it: a comma-separated list of
+    capability names ("teams,team_chat"), or "none" to allow nothing. Unknown
+    names are ignored with one log line, never treated as "allow everything".
     """
     raw = (os.environ.get('STREAKFIT_TEEN_CAPABILITIES') or '').strip()
     if not raw:
-        return None
+        return TEEN_DEFAULT_CAPABILITIES
+    cached = _TEEN_CAPS_PARSED.get(raw)
+    if cached is not None:
+        return cached
     if raw.lower() == 'none':
-        return frozenset()
-    caps = set()
-    for name in raw.split(','):
-        name = name.strip().lower()
-        if not name:
-            continue
-        if name in CAPABILITIES:
-            caps.add(name)
-        else:
-            app.logger.warning('STREAKFIT_TEEN_CAPABILITIES: unknown capability %r ignored', name)
-    return frozenset(caps)
+        caps = frozenset()
+    else:
+        found = set()
+        for name in raw.split(','):
+            name = name.strip().lower()
+            if not name:
+                continue
+            if name in CAPABILITIES:
+                found.add(name)
+            else:
+                app.logger.warning('STREAKFIT_TEEN_CAPABILITIES: unknown capability %r ignored', name)
+        caps = frozenset(found)
+    _TEEN_CAPS_PARSED[raw] = caps
+    return caps
 
 
 # ── The age policy: switched on, and the screen that feeds it ──────────────
@@ -992,22 +1002,38 @@ def _teen_capabilities():
 # required at sign-up. Bands already stored are harmless when it is off.
 AGE_POLICY_ENV = 'STREAKFIT_AGE_POLICY'
 
-# Route A (decision packet STREAKFIT_CHILD_SAFETY_DECISIONS.md, DRAFT until
-# the owner picks a route): accounts are 13+. All user-facing wording here is
-# DRAFT copy awaiting owner approval.
+# Accounts are 13+ (decision packet STREAKFIT_CHILD_SAFETY_DECISIONS.md). Tim
+# chose Route B on 2026-11-17 (section 13): under-13s get an on-device Kids
+# mode with no account, which is NOT built yet. The wording below is the
+# section 9 copy as approved on 2026-11-17 (decision 8), except
+# 'not_eligible', which stays a draft until Kids mode replaces it.
+# 'account_locked' is a template: use _account_locked_message(), which fills
+# in the retention window.
 AGE_SCREEN_MESSAGES = {
     'age_required': "Please tell us the month and year you were born to continue.",
     'age_invalid': "Please choose the month and year you were born.",
+    # TODO(Route B, packet section 13): NOT FINAL. This dead end becomes an
+    # offer of on-device Kids mode in the Kids mode follow-up; left as-is.
     'not_eligible': ("Sorry, you can't create a StreakFit account. You can "
                      "still try today's mission without an account."),
     'capability_age_required': ("Please answer the birthday question first. "
                                 "It only takes a moment."),
     'capability_denied': "This part of StreakFit isn't available on your account.",
+    # Owner decision 4 (2026-11-17): a locked account is deleted after the
+    # retention window, with a short notice saying so. Section 13 (Route B,
+    # 2026-11-17): the notice also points to Kids mode on this device.
+    # NOTE: Kids mode is not built yet (separate follow-up task).
     'account_locked': ("StreakFit accounts are for people aged 13 and over, so "
-                       "this account can't be used. You can download your data "
-                       "or delete the account."),
+                       "this account can't be used and will be deleted after "
+                       "{days} days. You can download your data or delete the "
+                       "account now. Kids mode on this device is available "
+                       "instead."),
     'age_already_set': "Your answer has already been saved.",
 }
+
+
+def _account_locked_message():
+    return AGE_SCREEN_MESSAGES['account_locked'].format(days=_child_lock_retention_days())
 
 
 def _age_policy_enforced():
@@ -1120,6 +1146,108 @@ def _child_band_ids(user_ids):
     ).scalars())
 
 
+# ── Hiding a locked member from their teammates (review C-1) ────────────────
+#
+# A locked (child-band) account's display name is a "screen or user name"
+# (FTC COPPA FAQ A.3), so while the policy is enforced nothing a teammate
+# receives may name, count or date them: the roster, team history, member
+# counts, last activity, challenge cards and the block list all leave them
+# out. Their messages and photo bytes were already withheld.
+#
+# HIDING IS A READ-TIME FILTER. Nothing is changed or deleted by it: with
+# STREAKFIT_AGE_POLICY=off every surface shows them again exactly as before.
+# Deletion is the separate L-1 step below (operator or the locked-account
+# sweep, after STREAKFIT_CHILD_LOCK_RETENTION_DAYS).
+
+def _is_hidden_member(user):
+    """A loaded User row that teammates must not see (no query)."""
+    return (user is not None and _age_policy_enforced()
+            and _age_band(user) == AGE_CHILD)
+
+
+def _hidden_band_value(band):
+    """The same rule as _is_hidden_member, for a bare age_band column value."""
+    return (_age_policy_enforced()
+            and (band or '').strip().lower() == AGE_CHILD)
+
+
+def _visible_person_clause(column):
+    """SQL truth value: `column` (a user id, possibly NULL) is not a hidden
+    member. NULL (Rickie, or a link a deletion cut) counts as visible -- it
+    names nobody. With the policy off it is always true."""
+    if not _age_policy_enforced():
+        return db.true()
+    hidden = db.select(User.id).where(
+        db.func.lower(db.func.trim(User.age_band)) == AGE_CHILD)
+    return db.or_(column.is_(None), column.notin_(hidden))
+
+
+# ── Locked under-13 accounts: retention and deletion (review L-1) ───────────
+#
+# FTC COPPA FAQ H.6: once a user tells us they are under 13 we must delete
+# their information or get parental consent. Route A does not collect
+# consent, so a locked account is deleted. Owner decision 4 (Tim,
+# 2026-11-17): by the operator, after 30 days, with a short notice on the
+# locked sheet (AGE_SCREEN_MESSAGES['account_locked']).
+#
+#   STREAKFIT_CHILD_LOCK_RETENTION_DAYS  days from age_locked_at (default 30;
+#                                        1-90, anything else is the default)
+#   STREAKFIT_CHILD_LOCK_SWEEP           what the hourly sweeper does with
+#                                        accounts past the window:
+#                                          unset / off  nothing (the default)
+#                                          dry-run      reports, deletes nothing
+#                                          on           deletes them
+#                                        Any other value is dry-run: deleting
+#                                        is irreversible, so a typo never
+#                                        deletes. The sweeper itself still
+#                                        needs STREAKFIT_RETENTION_SWEEPER=1.
+#
+# Every deletion goes through delete_user_account (the same code path as
+# DELETE /api/me), so the foreign-key rules, photo erasure, legal-hold and
+# open-report blockers all apply unchanged.
+
+CHILD_LOCK_RETENTION_ENV = 'STREAKFIT_CHILD_LOCK_RETENTION_DAYS'
+CHILD_LOCK_RETENTION_DEFAULT_DAYS = 30
+CHILD_LOCK_RETENTION_MAX_DAYS = 90
+CHILD_LOCK_SWEEP_ENV = 'STREAKFIT_CHILD_LOCK_SWEEP'
+CHILD_LOCK_SWEEP_OFF, CHILD_LOCK_SWEEP_DRY_RUN, CHILD_LOCK_SWEEP_ON = 'off', 'dry-run', 'on'
+_CHILD_LOCK_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_once(key, message, *args):
+    if key not in _CHILD_LOCK_WARNED:
+        _CHILD_LOCK_WARNED.add(key)
+        app.logger.warning(message, *args)
+
+
+def _child_lock_retention_days():
+    raw = (os.environ.get(CHILD_LOCK_RETENTION_ENV) or '').strip()
+    if not raw:
+        return CHILD_LOCK_RETENTION_DEFAULT_DAYS
+    try:
+        days = int(raw)
+    except ValueError:
+        days = 0
+    if not 1 <= days <= CHILD_LOCK_RETENTION_MAX_DAYS:
+        _warn_once(('days', raw), '%s=%r is not a whole number of days from 1 to %d; '
+                   'using %d', CHILD_LOCK_RETENTION_ENV, raw,
+                   CHILD_LOCK_RETENTION_MAX_DAYS, CHILD_LOCK_RETENTION_DEFAULT_DAYS)
+        return CHILD_LOCK_RETENTION_DEFAULT_DAYS
+    return days
+
+
+def _child_lock_sweep_mode():
+    raw = (os.environ.get(CHILD_LOCK_SWEEP_ENV) or '').strip().lower()
+    if raw in ('', CHILD_LOCK_SWEEP_OFF):
+        return CHILD_LOCK_SWEEP_OFF
+    if raw == CHILD_LOCK_SWEEP_ON:
+        return CHILD_LOCK_SWEEP_ON
+    if raw != CHILD_LOCK_SWEEP_DRY_RUN:
+        _warn_once(('mode', raw), '%s=%r is not off, dry-run or on; treated as dry-run',
+                   CHILD_LOCK_SWEEP_ENV, raw)
+    return CHILD_LOCK_SWEEP_DRY_RUN
+
+
 @app.before_request
 def _enforce_child_account_lock():
     """Route A: an account whose recorded band is child can't be used.
@@ -1151,7 +1279,7 @@ def _enforce_child_account_lock():
     if user is None or _age_band(user) != AGE_CHILD:
         return None
     return jsonify({"error": "account_locked",
-                    "message": AGE_SCREEN_MESSAGES['account_locked']}), 403
+                    "message": _account_locked_message()}), 403
 
 
 def _ratelimit_backend_check():
@@ -2433,6 +2561,11 @@ class User(db.Model):
     # month and year answered are never stored. No migration: the column has
     # existed since 08681a9bd9f9. See the age-policy block near `can()`.
     age_band = db.Column(db.String(8), nullable=True)
+    # When the recorded band became child, i.e. when the account was locked
+    # under Route A (migration b8e3f1c5d7a2). The start of the operator's
+    # deletion window (STREAKFIT_CHILD_LOCK_RETENTION_DAYS, owner decision 4).
+    # Written with the band in set_my_age; NULL for every other account.
+    age_locked_at = db.Column(db.DateTime, nullable=True)
     challenges = db.relationship('Challenge', backref='owner', lazy=True)
 
     # The economy's floor and ceiling, held by the database itself, so no code
@@ -4350,6 +4483,75 @@ def verification_self():
             "UNKNOWN", "UNKNOWN", f"{type(exc).__name__}",
             failure_reason="The ownerless-team cleanup record could not be read."))
 
+    # Locked under-13 accounts are deleted after the retention window (L-1,
+    # owner decision 4). The PROMISE is checked, not just the runner: any
+    # locked account still here two sweep cycles past its window is a FAIL
+    # whoever was meant to delete it. With the sweep switched on, its own
+    # unattended runs are judged as the other retention steps are.
+    try:
+        _cl_days = _child_lock_retention_days()
+        _cl_mode = _child_lock_sweep_mode()
+        _cl_method = (
+            "Count locked (child-band) accounts whose age_locked_at is more "
+            f"than the retention window plus {RETENTION_STALE_AFTER_HOURS}h "
+            "ago; with STREAKFIT_CHILD_LOCK_SWEEP=on, also read the most "
+            "recent UNATTENDED retention_run of kind 'child_lock'.")
+        if not _age_policy_enforced():
+            cl_state, cl_level = "UNKNOWN", "UNKNOWN"
+            cl_observed = ("the age policy is off, so no account is locked and "
+                           "none is deleted")
+        else:
+            overdue = db.session.execute(
+                db.select(db.func.count(User.id)).where(
+                    _child_band_clause(), User.age_locked_at.isnot(None),
+                    User.age_locked_at <= _child_lock_cutoff()
+                    - timedelta(hours=RETENTION_STALE_AFTER_HOURS))).scalar_one()
+            if _cl_mode == CHILD_LOCK_SWEEP_ON:
+                verdict = _run_verdict(
+                    RUN_CHILD_LOCK, RETENTION_STALE_AFTER_HOURS,
+                    lambda last, age_h: (f"last unattended pass {age_h:.1f}h ago via "
+                                         f"{last.source} ({last.detail or 'no counts'})"))
+                if verdict is None:
+                    cl_state, cl_level = "UNKNOWN", "UNKNOWN"
+                    cl_observed = "no unattended locked-account pass has ever been recorded"
+                else:
+                    cl_state, cl_level, cl_observed, _failed = verdict
+                    last = _last_retention_run(RUN_CHILD_LOCK, unattended_only=True)
+                    m = re.search(r'\bfailed=(\d+)', (last.detail or '') if last else '')
+                    if cl_state == "PASS" and m and int(m.group(1)) > 0:
+                        cl_state, cl_level = "FAIL", "OBSERVED"
+                        cl_observed += (f"; {m.group(1)} account(s) could not be deleted "
+                                        f"(see event=locked_child_deletion_failed)")
+            else:
+                cl_state, cl_level = "PASS", "VERIFIED"
+                cl_observed = (f"automatic deletion is {_cl_mode} "
+                               f"(STREAKFIT_CHILD_LOCK_SWEEP); the operator deletes "
+                               f"from /admin")
+            if overdue:
+                cl_state, cl_level = "FAIL", "OBSERVED"
+                cl_observed += (f"; {overdue} locked account(s) are past the "
+                                f"{_cl_days}-day window (a pending report or "
+                                f"legal hold can keep one: see /admin)")
+            else:
+                cl_observed += f"; no locked account is past the {_cl_days}-day window"
+        checks.append(_self_check(
+            "retention.child_lock", "Locked under-13 accounts are deleted",
+            f"Every locked (under-13) account is deleted within {_cl_days} days "
+            f"of being locked (FTC COPPA FAQ H.6).",
+            _cl_method, cl_state, cl_level, cl_observed,
+            failure_reason=None if cl_state == "PASS" else
+            "Locked under-13 accounts are not all being deleted on schedule.",
+            limitations="Counts accounts only; deletion does not reach database "
+                        "backups. A pending report or legal hold can lawfully "
+                        "keep an account past its window."))
+    except Exception as exc:
+        checks.append(_self_check(
+            "retention.child_lock", "Locked under-13 accounts are deleted",
+            "Locked under-13 accounts are deleted after the retention window.",
+            "Count locked accounts past the window.",
+            "UNKNOWN", "UNKNOWN", f"{type(exc).__name__}",
+            failure_reason="The locked-account state could not be read."))
+
     # EVIDENCE SEALED WITH A KEY THIS BUILD NO LONGER HAS.
     #
     # `photo_evidence.key_id` has been written at capture since the table
@@ -5702,10 +5904,13 @@ def _age_state_for(user):
     """
     enforced = _age_policy_enforced()
     band = _age_band(user)
+    locked = enforced and band == AGE_CHILD
     return {
         "age_band": band,
         "age_required": enforced and band is None,
-        "account_locked": enforced and band == AGE_CHILD,
+        "account_locked": locked,
+        # What the locked sheet says, with the retention window filled in.
+        "account_locked_message": _account_locked_message() if locked else None,
         "capabilities": {cap: (can(user, cap, record=False)[0] if enforced else True)
                          for cap in CAPABILITIES},
     }
@@ -5735,9 +5940,13 @@ def set_my_age():
                         "message": AGE_SCREEN_MESSAGES['age_invalid']}), 400
     band = _age_band_from_birth(*birth)
     # Compare-and-set, so two tabs answering at once can't overwrite each other.
+    # A child answer starts the deletion window in the same statement (L-1).
+    values = {"age_band": band}
+    if band == AGE_CHILD:
+        values["age_locked_at"] = datetime.utcnow()
     updated = db.session.execute(
         db.update(User).where(User.id == user.id, User.age_band.is_(None))
-        .values(age_band=band)).rowcount
+        .values(**values)).rowcount
     db.session.commit()
     if not updated:
         return jsonify({"error": "age_already_set",
@@ -6163,8 +6372,8 @@ def export_my_data():
                              "your name"),
             # Owner decision #1 (P1/P3/P4-safety (b)/P9). PR #23 round 8: this
             # used to promise that a team with members "is handed to the member
-            # you choose" -- but every handover is refused today (nobody's age
-            # is known), so such a team ends up ownerless and read-only.
+            # you choose" unconditionally. A handover needs a member who has
+            # told StreakFit they are an adult (owner decision 9, 2026-11-17).
             "teams_you_created": TEAMS_YOU_CREATED_EXPORT_TEXT,
             "everything_else": "kept while the account exists, and deleted with it",
             "clear_conversations": "Settings → Forget our conversations",
@@ -7837,8 +8046,12 @@ def _serialize_challenge(challenge, completions_by_id, usernames, viewer_id):
         'from_username': usernames.get(challenge.created_by_user_id),
         'to_username': usernames.get(challenge.target_user_id) if challenge.target_user_id else None,
         'for_everyone': challenge.target_user_id is None and challenge.target_left_at is None,
-        # Named someone who has since deleted their account. Never who.
-        'to_former_member': challenge.target_left_at is not None,
+        # Named someone who has since deleted their account. Never who. A
+        # locked member is absent from every peer name map (review C-1) and
+        # reads the same way: someone no longer here.
+        'to_former_member': (challenge.target_left_at is not None
+                             or (challenge.target_user_id is not None
+                                 and challenge.target_user_id not in usernames)),
         # Named or not, anyone on the team may do it -- a challenge is an
         # invitation, not an assignment.
         'open': _challenge_is_open(challenge),
@@ -8576,26 +8789,26 @@ def _generate_team_invite_code():
 # recorded, so a handover to a self-declared adult is now possible.) So an ownerless team
 # may stay read-only indefinitely; the notice below says so.
 
-# The export's `retention.teams_you_created` (PR #23 round 8). Says what
-# happens today, with no promise of a handover nobody can currently receive:
-# a handover needs a member confirmed as an adult (P1). NOTE (2026-11-16
-# age-policy proposal): a band can now be recorded, so the "can't confirm
-# anyone's age yet" sentence below is stale. It is user-facing copy pinned by
-# tests, so it is left for owner approval (decision packet); not changed here.
-# Without an adult member a team is left ownerless and read-only (P3, P4-safety (b)). The "kept for a safety review or a legal hold"
-# clause is the delete-sheet's wording (P9), shown whether or not one exists.
+# The export's `retention.teams_you_created` (PR #23 round 8). A handover
+# needs a member who has told StreakFit they are an adult (P1; owner decision
+# 9, 2026-11-17: a self-declared adult band counts). Copy finalised from the
+# decision packet's section 9 draft (decision 8). Without such a member a team
+# is left ownerless and read-only (P3, P4-safety (b)). The "kept for a safety
+# review or a legal hold" clause is the delete-sheet's wording (P9), shown
+# whether or not one exists.
 TEAMS_YOU_CREATED_EXPORT_TEXT = (
     "a team only you are in is deleted with your account or when you leave it; "
     "if any of it has to be kept for a safety review or a legal hold, it is kept "
     "only until that ends and then deleted. A team with other people in it can "
-    "only be handed to a member confirmed as an adult whose account has no "
-    "restrictions. StreakFit can't confirm anyone's age yet, so for now such a "
-    "team is left without an owner when you leave it, which you need to do before "
+    "only be handed to a member who has told StreakFit they are an adult and "
+    "whose account has no restrictions. When you leave such a team you hand it "
+    "to one of them or leave it without an owner, which you need to do before "
     "you can delete your account; a team you created and have already left is "
-    "left without an owner in the same way when you delete your account. A team "
-    "with no owner is read-only: its members can still read it, report a problem, "
-    "delete photos they shared, leave it and delete their accounts, and it may "
-    "stay like that with no end date")
+    "handed to the longest-standing such member when you delete your account, "
+    "or left without an owner if there is none. A team with no owner is "
+    "read-only: its members can still read it, report a problem, delete photos "
+    "they shared, leave it and delete their accounts, and it may stay like that "
+    "with no end date")
 
 TEAM_READ_ONLY_MESSAGE = ("This team has no owner right now, so nothing new can be "
                           "posted in it. You can still read it, report something, "
@@ -8794,8 +9007,12 @@ def list_teams():
     all_memberships = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id.in_(team_ids))
     ).scalars().all()
+    # A locked member is neither counted nor witnessed (review C-1).
+    hidden = _child_band_ids(m.user_id for m in all_memberships)
     members_by_team = {}
     for m in all_memberships:
+        if m.user_id in hidden:
+            continue
         members_by_team.setdefault(m.team_id, []).append(m.user_id)
 
     campfires = {c.team_id: c.total_team_missions for c in db.session.execute(
@@ -8805,9 +9022,12 @@ def list_teams():
     witness = _witness_for_ids(m.user_id for m in all_memberships)
 
     # Newest message per team, for "something happened while I was away".
+    # A locked member's messages are withheld, so they are not "activity"
+    # either: their timestamps would date a person the team can't see (C-1).
     last_activity = dict(db.session.execute(
         db.select(TeamMessage.team_id, db.func.max(TeamMessage.created_at))
-        .where(TeamMessage.team_id.in_(team_ids))
+        .where(TeamMessage.team_id.in_(team_ids),
+               _visible_person_clause(TeamMessage.sender_user_id))
         .group_by(TeamMessage.team_id)
     ).all())
 
@@ -8818,7 +9038,9 @@ def list_teams():
     open_rows = db.session.execute(
         db.select(TeamChallenge.id, TeamChallenge.team_id)
         .where(TeamChallenge.team_id.in_(team_ids),
-               db.or_(TeamChallenge.expires_at.is_(None), TeamChallenge.expires_at > now))
+               db.or_(TeamChallenge.expires_at.is_(None), TeamChallenge.expires_at > now),
+               # Its card is withheld with its sender's messages (C-1).
+               _visible_person_clause(TeamChallenge.created_by_user_id))
     ).all()
     mine = set()
     if open_rows:
@@ -8904,8 +9126,12 @@ def lookup_team_by_code(code):
         return jsonify({"error": "Invalid invite code"}), 404
 
     team = db.session.get(Team, open_team_id)
+    # A locked member is not counted (C-1). A team nobody visible is in
+    # answers like an empty one, below.
     member_count = db.session.execute(
-        db.select(db.func.count(TeamMembership.id)).where(TeamMembership.team_id == open_team_id)
+        db.select(db.func.count(TeamMembership.id)).where(
+            TeamMembership.team_id == open_team_id,
+            _visible_person_clause(TeamMembership.user_id))
     ).scalar()
     # An abandoned team is not a team, and its code is not a key.
     #
@@ -9031,10 +9257,17 @@ def get_team(team_id):
     # invite into it, so its code is not handed out; the panel shows a neutral
     # notice instead.
     ownerless = team.created_by_user_id is None
+    # A locked owner is hidden like any locked member (C-1): no id, and no
+    # "(Creator)" on the roster (they are not on it). The team itself is
+    # unchanged -- it keeps running, and its owner powers wait unused until
+    # the owner's account is deleted (L-1), when the deletion hands the team
+    # to the longest-standing adult member or leaves it ownerless.
+    shown_creator = (None if team.created_by_user_id in _child_band_ids({team.created_by_user_id})
+                     else team.created_by_user_id)
     return jsonify({
         "id": team.id,
         "name": team.name,
-        "created_by_user_id": team.created_by_user_id,
+        "created_by_user_id": shown_creator,
         "is_creator": team.created_by_user_id == user_id,
         "ownerless": ownerless,
         "read_only": ownerless,
@@ -9138,14 +9371,13 @@ _SOLE_OWNER_LEAVE_WARNING = (
     "This can't be undone. Your own streak, XP and acorns stay.")
 
 # Owner decision #1 (P1): a team can only be handed to a verified adult who is
-# not suspended. Since the 2026-11-16 age-policy proposal the band is recorded
-# from the neutral age question, so a handover to a member who answered as an
-# adult succeeds. The message below still says no age can be confirmed: it is
-# user-facing copy pinned by tests, left as DRAFT for owner approval.
+# not suspended. Owner decision 9 (Tim, 2026-11-17): an adult band recorded
+# from the neutral age question (self-declared) counts as verified. Copy
+# finalised from the decision packet's section 9 draft (decision 8).
 _NEW_OWNER_NOT_ELIGIBLE_MESSAGE = (
-    "A team can only be handed to a member confirmed as an adult whose account "
-    "has no restrictions. StreakFit can't confirm anyone's age yet, so for now "
-    "you can leave the team without an owner instead.")
+    "A team can only be handed to a member who has told StreakFit they are an "
+    "adult and whose account has no restrictions. You can choose someone else, "
+    "or leave the team without an owner instead.")
 
 
 def _eligible_team_owner(user):
@@ -9564,7 +9796,10 @@ def get_team_moments(team_id):
     moments = db.session.execute(
         db.select(TeamMoment)
         .where(TeamMoment.team_id == team_id,
-               TeamMoment.occurred_at >= membership.joined_at)
+               TeamMoment.occurred_at >= membership.joined_at,
+               # Nothing about a locked member: not "X joined", not even
+               # "A member joined" (review C-1). Read-time only.
+               _visible_person_clause(TeamMoment.subject_user_id))
         .order_by(TeamMoment.occurred_at.desc())
     ).scalars().all()
 
@@ -9696,7 +9931,13 @@ def _peer_names_for_ids(user_ids):
     # A login is half a credential and registration confirms which ones exist,
     # so handing peers real ones is worth more to an attacker than any name is
     # worth to a teammate. Peers get a chosen name or a neutral label.
-    return {u.id: (u.display_name or "").strip() or None for u in rows}
+    #
+    # A locked (child-band) account is left out of the map altogether, not
+    # given a neutral label (review C-1): callers treat a missing key as "no
+    # such person here", so the roster skips them and a challenge card does
+    # not name them. Read from the rows already loaded, so no extra query.
+    return {u.id: (u.display_name or "").strip() or None for u in rows
+            if not _is_hidden_member(u)}
 
 
 def _team_peer_labels(team_id):
@@ -9725,7 +9966,7 @@ def _team_peer_labels(team_id):
     # along rather than paying a second round trip for one column.
     rows = db.session.execute(
         db.select(TeamMembership.user_id, User.display_name,
-                  Team.created_by_user_id)
+                  Team.created_by_user_id, User.age_band)
         .join(User, User.id == TeamMembership.user_id)
         .join(Team, Team.id == TeamMembership.team_id)
         .where(TeamMembership.team_id == team_id)
@@ -9733,7 +9974,11 @@ def _team_peer_labels(team_id):
     creator_id = rows[0][2] if rows else None
     # `display_name` ONLY -- never `_safe_display_name`, which falls back to
     # the login. See _peer_names_for_ids for why that fallback is wrong here.
-    named = [(uid, (display or "").strip() or None) for uid, display, _ in rows]
+    # A locked member gets no label at all, and so no ordinal (review C-1):
+    # history and chat then read "A member" / "Someone", as for a person
+    # who has gone.
+    named = [(uid, (display or "").strip() or None) for uid, display, _, band in rows
+             if not _hidden_band_value(band)]
     named.sort(key=lambda r: (r[0] != creator_id, r[0]))
     return {uid: (name or f"Member {i}")
             for i, (uid, name) in enumerate(named, 1)}
@@ -10106,6 +10351,10 @@ def create_team_challenge(team_id):
         # returns: a distinct code here would tell the sender they have been
         # blocked, which is the single thing blocking must never disclose.
         if _is_blocked_between(user_id, target_user_id):
+            return jsonify({"error": "not_a_team_member"}), 400
+        # A locked member is invisible to the team (review C-1), so naming
+        # them answers exactly like naming someone who isn't in it.
+        if _child_band_ids({target_user_id}):
             return jsonify({"error": "not_a_team_member"}), 400
 
     # Serialise with either person deleting their account: a target who is
@@ -14285,6 +14534,7 @@ _ACCOUNT_DELETION_BLOCKER_TEXT = {
     "report_pending_filed": "filed {n} report(s) still pending — decide them first",
     "team_report_open": "owns {n} team(s) with nobody else in them that a pending or legally held report names — decide or release it first",
     "team_not_qa_only": "owns {n} team(s) that involve a non-qa_smoke_ person — the QA cleanup never deletes or hands on such a team",
+    "not_locked": "is not a locked account (its recorded age band is not child) — the locked-account deletion never touches it",
 }
 
 
@@ -14458,7 +14708,8 @@ def _is_deadlock(exc):
     return getattr(getattr(exc, 'orig', None), 'pgcode', None) == '40P01'
 
 
-def delete_user_account(user_id, allow_team_owner=False, dry_run=True, qa_teams_only=False):
+def delete_user_account(user_id, allow_team_owner=False, dry_run=True, qa_teams_only=False,
+                        locked_child_only=False, audit=None):
     """delete_user_account, retried when PostgreSQL breaks a deadlock.
 
     Two people deleting at the same moment who share rows -- blocks of each
@@ -14470,7 +14721,7 @@ def delete_user_account(user_id, allow_team_owner=False, dry_run=True, qa_teams_
     for attempt in range(_DELETION_DEADLOCK_ATTEMPTS):
         try:
             return _delete_user_account_once(user_id, allow_team_owner, dry_run,
-                                             qa_teams_only)
+                                             qa_teams_only, locked_child_only, audit)
         except DBAPIError as exc:
             if dry_run or not _is_deadlock(exc) or attempt == _DELETION_DEADLOCK_ATTEMPTS - 1:
                 raise
@@ -14480,7 +14731,7 @@ def delete_user_account(user_id, allow_team_owner=False, dry_run=True, qa_teams_
 
 
 def _delete_user_account_once(user_id, allow_team_owner=False, dry_run=True,
-                              qa_teams_only=False):
+                              qa_teams_only=False, locked_child_only=False, audit=None):
     """Delete a user and their private data in ONE transaction, preserving shared
     team data. Returns a report dict:
         {user_id, found, username, counts, blocked, blockers, dry_run, executed}
@@ -14502,7 +14753,8 @@ def _delete_user_account_once(user_id, allow_team_owner=False, dry_run=True,
     """
     if dry_run:
         user = db.session.get(User, user_id)
-        team_plan = _owned_team_plan(user_id) if user is not None else []
+        team_plan = (_owned_team_plan(user_id, owner_departs=locked_child_only)
+                     if user is not None else [])
     else:
         # FOR UPDATE on the person's row before anything is counted. Every
         # moderation write that names this person takes a row lock on the
@@ -14514,7 +14766,7 @@ def _delete_user_account_once(user_id, allow_team_owner=False, dry_run=True,
         # in ONE ascending-id pass with everybody the team plan could hand a
         # team to, then the teams, then the plan is read
         # (_lock_and_plan_owned_teams).
-        user, team_plan = _lock_and_plan_owned_teams(user_id)
+        user, team_plan = _lock_and_plan_owned_teams(user_id, owner_departs=locked_child_only)
     if user is None:
         if not dry_run:
             db.session.rollback()
@@ -14533,6 +14785,13 @@ def _delete_user_account_once(user_id, allow_team_owner=False, dry_run=True,
             and _team_involves_non_qa(t["team_id"]))
         if counts["team_not_qa_only"]:
             blocker_codes = blocker_codes + ["team_not_qa_only"]
+    if locked_child_only:
+        # The operator's and the sweep's deletion of a LOCKED account (L-1).
+        # Decided here, under the person's row lock, so it can only ever
+        # delete an account whose recorded band is child at this instant.
+        counts["not_locked"] = 0 if _age_band(user) == AGE_CHILD else 1
+        if counts["not_locked"]:
+            blocker_codes = blocker_codes + ["not_locked"]
     blockers = [_ACCOUNT_DELETION_BLOCKER_TEXT[code].format(n=counts[code])
                 for code in blocker_codes]
 
@@ -14588,6 +14847,11 @@ def _delete_user_account_once(user_id, allow_team_owner=False, dry_run=True,
         for _label, model, attr in _USER_PRIVATE_DELETES:
             model.query.filter(getattr(model, attr) == user_id).delete(synchronize_session=False)
         db.session.delete(user)
+        if audit is not None:
+            # In the SAME transaction as the deletion, so the audit record and
+            # the deletion stand or fall together (L-1). The caller builds it
+            # with no identifier of the person (_locked_child_audit).
+            db.session.add(audit)
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -14878,7 +15142,7 @@ def _stage_team_deletion(team):
 #   * 'ownerless' -- owner decision #1 (Tim, 2026-11-14/15). The team is kept
 #                   and its owner set to NULL (read-only, closed to joins):
 #                   - the fallback found no eligible member (P1: unknown age
-#                     is not adult, and nobody's age is recorded today), or
+#                     is not adult; only an adult answer to the age question counts), or
 #                   - nobody else is in it but a report about it is pending or
 #                     under legal hold (P9: the deletion proceeds, the evidence
 #                     stays; _reap_empty_ownerless_teams deletes the team once
@@ -14954,10 +15218,16 @@ def _fallback_team_owner(member_ids, exclude=(), bands=None):
     return None
 
 
-def _owned_team_plan(user_id):
+def _owned_team_plan(user_id, owner_departs=False):
     """What happens to each team this person created, if they leave for good.
 
     [{team_id, action, new_owner_user_id, refusals}] in team-id order. Read-only.
+
+    `owner_departs` (the operator's deletion of a LOCKED account, L-1 only):
+    a team they are still in with other people is planned as if they had
+    already left it -- handed to the fallback owner, or ownerless -- instead
+    of 'pick'. A locked owner cannot make that choice in the app, and the
+    deletion must not wait on a child to make it.
     """
     plan = []
     team_ids = db.session.execute(
@@ -14980,7 +15250,7 @@ def _owned_team_plan(user_id):
             if entry["refusals"]:
                 # P9: kept, ownerless, for the review; the deletion proceeds.
                 entry["action"] = TEAM_OWNER_OWNERLESS
-        elif user_id in members:
+        elif user_id in members and not owner_departs:
             entry["action"] = TEAM_OWNER_PICK
         else:
             new_owner = _fallback_team_owner(others, bands=bands)
@@ -15028,9 +15298,10 @@ def _lock_people_for_deletion(user_id, others):
     return person, alive
 
 
-def _owned_team_candidates(user_id):
+def _owned_team_candidates(user_id, owner_departs=False):
     """Everybody the fallback could hand one of this person's teams to: every
-    member of every team they created but are no longer in. Read unlocked;
+    member of every team they created but are no longer in (with
+    `owner_departs`, of every team they created). Read unlocked;
     _lock_and_plan_owned_teams checks it again under its locks."""
     owned = db.session.execute(
         db.select(Team.id).where(Team.created_by_user_id == user_id)
@@ -15038,13 +15309,13 @@ def _owned_team_candidates(user_id):
     candidates = set()
     for tid in owned:
         members = _team_member_ids_in_order(tid)
-        if user_id not in members:
+        if owner_departs or user_id not in members:
             candidates.update(members)
     candidates.discard(user_id)
     return candidates
 
 
-def _lock_and_plan_owned_teams(user_id):
+def _lock_and_plan_owned_teams(user_id, owner_departs=False):
     """Account deletion's locks, and _owned_team_plan read under them.
     Returns (the person's row or None, plan).
 
@@ -15082,7 +15353,7 @@ def _lock_and_plan_owned_teams(user_id):
     """
     extra = set()
     for round_no in range(_OWNED_TEAM_LOCK_ROUNDS):
-        candidates = _owned_team_candidates(user_id) | extra
+        candidates = _owned_team_candidates(user_id, owner_departs) | extra
         person, alive = _lock_people_for_deletion(user_id, candidates)
         if person is None:
             return None, []
@@ -15091,7 +15362,7 @@ def _lock_and_plan_owned_teams(user_id):
             .order_by(Team.id)).scalars().all()
         for tid in owned:
             _lock_team_for_deletion(tid)
-        plan = _owned_team_plan(user_id)
+        plan = _owned_team_plan(user_id, owner_departs)
         unlocked = {e["new_owner_user_id"] for e in plan
                     if e["action"] == TEAM_OWNER_TRANSFER
                     and e["new_owner_user_id"] not in alive}
@@ -15262,6 +15533,288 @@ def _stage_owned_teams_for_account_deletion(user_id, team_plan):
             _stage_team_owner_change(team, None, "owner_deleted_ownerless")
     db.session.flush()
     return deleted, transferred
+
+
+# ── Locked under-13 accounts: the operator view and deletion (review L-1) ───
+#
+# Configuration and the reasons are with _child_lock_retention_days above.
+# Three ways in, one deletion:
+#
+#   GET  /api/admin/locked-accounts                  the operator's list
+#   POST /api/admin/locked-accounts/<id>/delete      one account, dry run
+#                                                    unless {"confirm": true}
+#   flask child-lock-prune [--execute] [--scheduled] every account past the
+#                                                    window; dry run by default
+#   the hourly sweeper (STREAKFIT_CHILD_LOCK_SWEEP)  the same, unattended
+#
+# All of them call _delete_locked_child_account -> delete_user_account with
+# locked_child_only=True: the DELETE /api/me code path, re-checking the band
+# under the person's row lock, so nothing here can delete an account that is
+# not locked. A locked owner's teams are handed to the longest-standing adult
+# member, or left ownerless (owner decision #1), never torn down while anybody
+# else is in them. Pending or legally held reports block exactly as they
+# block the person's own deletion.
+#
+# The audit record is a ModerationAction (the operator audit trail) with no
+# user id, no name and no band: what happened, who did it (operator/system)
+# and how long the account had been locked.
+
+RUN_CHILD_LOCK = 'child_lock'                 # run-record kind
+AUDIT_LOCKED_CHILD_DELETED = 'locked_child_deleted'
+_CHILD_LOCK_SWEEP_BATCH = 50                  # accounts deleted per pass, at most
+_CHILD_LOCK_SWEEP_MAX_FAILURES = 10
+_LOCKED_ACCOUNTS_LIST_LIMIT = 200
+
+
+def _child_band_clause():
+    return db.func.lower(db.func.trim(User.age_band)) == AGE_CHILD
+
+
+def _child_lock_cutoff(now=None):
+    """Accounts locked at or before this instant are past the window."""
+    return (now or datetime.utcnow()) - timedelta(days=_child_lock_retention_days())
+
+
+def _locked_child_audit(actor, locked_at, now=None):
+    """The audit row for one deletion. Deliberately no identifier of the
+    person: not their id (the deletion cuts every link to it anyway), not a
+    name, not the band (the action says it)."""
+    now = now or datetime.utcnow()
+    if locked_at is not None:
+        days = max(0, int((now - locked_at).total_seconds() // 86400))
+        when = f"locked {days} day(s) before deletion"
+    else:
+        when = "lock time not recorded"
+    return ModerationAction(
+        actor=actor, action=AUDIT_LOCKED_CHILD_DELETED, created_at=now,
+        note=(f"locked under-13 account deleted (FTC COPPA FAQ H.6, owner "
+              f"decision 4); {when}; retention window "
+              f"{_child_lock_retention_days()} days"))
+
+
+def _delete_locked_child_account(user_id, actor, dry_run=False):
+    """Delete ONE locked account through delete_user_account. Returns its
+    report (found / blocked / blocker_codes / executed)."""
+    if dry_run:
+        return delete_user_account(user_id, dry_run=True, locked_child_only=True)
+    locked_at = db.session.execute(
+        db.select(User.age_locked_at).where(User.id == user_id)).scalar_one_or_none()
+    report = delete_user_account(user_id, dry_run=False, locked_child_only=True,
+                                 audit=_locked_child_audit(actor, locked_at))
+    if report.get("executed"):
+        # No user id, as event=account_deleted (privacy-retention.md).
+        app.logger.info("event=locked_child_account_deleted actor=%s", actor)
+    return report
+
+
+def _sweep_locked_child_accounts(execute, actor='system', now=None,
+                                 limit=_CHILD_LOCK_SWEEP_BATCH,
+                                 max_failures=_CHILD_LOCK_SWEEP_MAX_FAILURES):
+    """Delete (execute=True) or count (execute=False) every locked account
+    past the retention window. Commits per account.
+
+    Returns counts only: {policy, locked, due, deleted, would_delete, blocked,
+    failed, unclocked, stamped}.
+
+    With the age policy OFF nothing is locked, so nothing is touched at all.
+    A child-band row with no age_locked_at (a band written by hand) is
+    'unclocked': a live pass stamps it now, which starts its window instead
+    of leaving it forever; a dry run only counts it.
+    """
+    result = {"policy": "enforced", "locked": 0, "due": 0, "deleted": 0,
+              "would_delete": 0, "blocked": 0, "failed": 0,
+              "unclocked": 0, "stamped": 0}
+    if not _age_policy_enforced():
+        result["policy"] = "off"
+        return result
+    now = now or datetime.utcnow()
+    result["locked"] = db.session.execute(
+        db.select(db.func.count(User.id)).where(_child_band_clause())).scalar_one()
+    unclocked = list(db.session.execute(
+        db.select(User.id).where(_child_band_clause(), User.age_locked_at.is_(None))
+        .order_by(User.id)).scalars())
+    result["unclocked"] = len(unclocked)
+    if execute and unclocked:
+        result["stamped"] = db.session.execute(
+            db.update(User).where(User.id.in_(unclocked), _child_band_clause(),
+                                  User.age_locked_at.is_(None))
+            .values(age_locked_at=now)).rowcount
+        db.session.commit()
+    due = list(db.session.execute(
+        db.select(User.id).where(_child_band_clause(),
+                                 User.age_locked_at.isnot(None),
+                                 User.age_locked_at <= _child_lock_cutoff(now))
+        .order_by(User.id)).scalars())
+    result["due"] = len(due)
+    db.session.rollback()     # no snapshot carried into the per-account work
+    for user_id in due:
+        if execute and (result["deleted"] >= limit or result["failed"] >= max_failures):
+            break
+        try:
+            report = _delete_locked_child_account(user_id, actor, dry_run=not execute)
+        except Exception as exc:
+            db.session.rollback()
+            result["failed"] += 1
+            # Type only, never the text (it can carry row contents).
+            app.logger.warning("event=locked_child_deletion_failed error=%s",
+                               type(exc).__name__)
+            continue
+        if not report.get("found"):
+            continue                    # deleted meanwhile, by them or anyone
+        if report.get("blocked"):
+            result["blocked"] += 1      # a pending report or a legal hold
+        elif execute and report.get("executed"):
+            result["deleted"] += 1
+        elif not execute:
+            result["would_delete"] += 1
+    if not execute:
+        db.session.rollback()
+    return result
+
+
+def _child_lock_detail(result, mode):
+    """Counts only, fixed shape, no identifiers. Read by an HTTP endpoint
+    (retention.child_lock parses `failed=`)."""
+    return (f"mode={mode} policy={result['policy']} due={result['due']} "
+            f"deleted={result['deleted']} would_delete={result['would_delete']} "
+            f"blocked={result['blocked']} failed={result['failed']} "
+            f"unclocked={result['unclocked']}")
+
+
+def _sweeper_child_lock_step():
+    """Off unless STREAKFIT_CHILD_LOCK_SWEEP says otherwise: then a pass is
+    run and recorded (dry-run passes too, as mode=dry-run)."""
+    mode = _child_lock_sweep_mode()
+    if mode == CHILD_LOCK_SWEEP_OFF:
+        return
+    result = _sweep_locked_child_accounts(execute=(mode == CHILD_LOCK_SWEEP_ON))
+    _record_retention_run(RUN_CHILD_LOCK, SOURCE_THREAD, deleted=result['deleted'],
+                          detail=_child_lock_detail(result, mode))
+    db.session.commit()
+    if result['due'] or result['failed'] or result['stamped']:
+        app.logger.info('event=child_lock_sweep mode=%s due=%d deleted=%d blocked=%d '
+                        'failed=%d stamped=%d', mode, result['due'], result['deleted'],
+                        result['blocked'], result['failed'], result['stamped'])
+
+
+@app.cli.command("child-lock-prune")
+@click.option('--execute', is_flag=True, default=False,
+              help='Delete what the dry run reports. Without it nothing changes.')
+@click.option('--scheduled', is_flag=True, default=False,
+              help='Record this run as UNATTENDED. Pass it only from a real '
+                   'scheduler: monitoring treats it as proof that locked '
+                   'accounts are deleted without anybody present.')
+def child_lock_prune_command(execute, scheduled):
+    """Delete locked under-13 accounts past the retention window. DRY RUN by default.
+
+    Same selection and the same deletion as the hourly sweeper's child-lock
+    step (L-1). A dry run writes nothing, not even a run record.
+    """
+    source = SOURCE_CRON if scheduled else SOURCE_MANUAL
+    actor = 'system' if scheduled else 'operator'
+    try:
+        result = _sweep_locked_child_accounts(execute=execute, actor=actor)
+        if execute:
+            _record_retention_run(RUN_CHILD_LOCK, source, deleted=result['deleted'],
+                                  detail=_child_lock_detail(result, CHILD_LOCK_SWEEP_ON))
+            db.session.commit()
+    except Exception as exc:
+        if execute:
+            _record_retention_failure(RUN_CHILD_LOCK, source, exc)
+        raise
+    if result['policy'] == 'off':
+        print("the age policy is off: no account is locked, nothing was considered")
+        return
+    verb = "deleted" if execute else "would delete"
+    print(f"{result['locked']} locked account(s); {result['due']} past the "
+          f"{_child_lock_retention_days()}-day window; {verb} "
+          f"{result['deleted'] if execute else result['would_delete']}; "
+          f"{result['blocked']} blocked by a pending report or legal hold; "
+          f"{result['failed']} failed; {result['unclocked']} with no lock time"
+          + (f" ({result['stamped']} stamped now)" if execute else ""))
+    if result['failed']:
+        raise SystemExit(1)
+
+
+@app.route('/api/admin/locked-accounts', methods=['GET'])
+@_admin_secret_failures
+@_moderation_read_limit
+def admin_list_locked_accounts():
+    """Locked under-13 accounts, for the operator (L-1). Operator-only, behind
+    the same X-Admin-Secret gate as every /api/admin/* route.
+
+    Shows what the decision needs and nothing more: the account id (to act
+    on), the band, when it was locked, when its window ends and whether a
+    deletion would be blocked. No username, no display name.
+    """
+    _require_admin_secret()
+    now = datetime.utcnow()
+    days = _child_lock_retention_days()
+    total = db.session.execute(
+        db.select(db.func.count(User.id)).where(_child_band_clause())).scalar_one()
+    rows = db.session.execute(
+        db.select(User.id, User.age_band, User.age_locked_at)
+        .where(_child_band_clause()).order_by(User.id)
+        .limit(_LOCKED_ACCOUNTS_LIST_LIMIT)).all()
+    accounts = []
+    for user_id, band, locked_at in rows:
+        plan = _delete_locked_child_account(user_id, 'operator', dry_run=True)
+        delete_after = locked_at + timedelta(days=days) if locked_at else None
+        accounts.append({
+            "user_id": user_id,
+            "age_band": (band or '').strip().lower(),
+            "locked_at": locked_at.isoformat() if locked_at else None,
+            "delete_after": delete_after.isoformat() if delete_after else None,
+            "past_window": bool(delete_after and delete_after <= now),
+            "deletion_blocked": bool(plan.get("blocked")),
+            "blocker_codes": plan.get("blocker_codes", []),
+        })
+    db.session.rollback()
+    return jsonify({
+        "generated_at": now.isoformat(),
+        "policy_enforced": _age_policy_enforced(),
+        "retention_days": days,
+        "sweep_mode": _child_lock_sweep_mode(),
+        "total": total,
+        "accounts": accounts,
+    }), 200
+
+
+@app.route('/api/admin/locked-accounts/<int:user_id>/delete', methods=['POST'])
+@_admin_secret_failures
+@_moderation_write_limit
+def admin_delete_locked_account(user_id):
+    """Delete ONE locked account now, whatever its window (L-1). Operator-only.
+
+    Without {"confirm": true} this is a dry run: it says whether the deletion
+    would go through and changes nothing. With it, the account is deleted
+    through the same code path as DELETE /api/me, with an audit record.
+    Answers 404 for no such account and 409 for an account that is not locked
+    (`not_locked`) or whose deletion a pending report or legal hold blocks.
+    """
+    _require_admin_secret()
+    data = request.get_json(silent=True)
+    confirm = isinstance(data, dict) and data.get('confirm') is True
+    report = _delete_locked_child_account(user_id, 'operator', dry_run=not confirm)
+    if not confirm:
+        db.session.rollback()
+    if not report.get("found"):
+        return jsonify({"error": "not_found"}), 404
+    codes = report.get("blocker_codes", [])
+    if "not_locked" in codes:
+        return jsonify({"error": "not_locked",
+                        "message": "This account is not locked; it is never "
+                                   "deleted from here."}), 409
+    if report.get("blocked"):
+        return jsonify({"error": "deletion_blocked", "dry_run": not confirm,
+                        "blocker_codes": codes, "blockers": report.get("blockers", [])}), 409
+    if not confirm:
+        return jsonify({"dry_run": True, "would_delete": True,
+                        "owned_teams": [{"team_id": t["team_id"], "action": t["action"]}
+                                        for t in report.get("owned_teams", [])]}), 200
+    if not report.get("executed"):
+        return jsonify({"error": "account_deletion_failed"}), 500
+    return jsonify({"deleted": True}), 200
 
 
 # ── Weather: Rickie's first and only tool ────────────────────────────────────
@@ -16463,7 +17016,7 @@ def _retention_sweeper_loop(stop=None):
         # joins; the thread finishes at most its current pass and one interval.
         if stop is not None and stop.is_set():
             return
-        # Six steps, each through `_run_sweeper_step`: its own app context,
+        # Seven steps, each through `_run_sweeper_step`: its own app context,
         # its own failure record, and nothing it does -- the step, the record,
         # the logging, even entering or leaving a context -- can end this
         # thread (D42). Each answers to a different promise, so none may be
@@ -16483,6 +17036,11 @@ def _retention_sweeper_loop(stop=None):
         _run_sweeper_step('ownerless team cleanup', _sweeper_ownerless_team_step,
                           lambda exc: _record_retention_failure(
                               RUN_OWNERLESS_TEAM_REAP, SOURCE_THREAD, exc))
+        # Locked under-13 accounts past their window (L-1). Does nothing
+        # unless STREAKFIT_CHILD_LOCK_SWEEP is set; its own record.
+        _run_sweeper_step('locked account deletion', _sweeper_child_lock_step,
+                          lambda exc: _record_retention_failure(
+                              RUN_CHILD_LOCK, SOURCE_THREAD, exc))
         # Noticing an overdue report is independent of purging expired
         # evidence: the owner finding out a child_safety report is sitting
         # unreviewed must not depend on the retention sweep having succeeded.

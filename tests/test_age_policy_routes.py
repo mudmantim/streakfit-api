@@ -157,7 +157,28 @@ def test_unknown_age_is_refused_and_told_to_answer(client, world, provider_calls
 
 
 @pytest.mark.parametrize("name", GATED_NAMES)
-def test_teen_is_refused_while_the_teen_policy_is_unset(client, world, provider_calls, name):
+def test_teen_gets_the_owners_default_when_the_variable_is_unset(client, world, provider_calls,
+                                                                 name):
+    """Owner decision 3 (2026-11-17): teams, team chat and team photos for
+    13-17; Ask Rickie off. Fails on a67a36a, where unset denied everything."""
+    _, method, path, kwargs, caps = _request(world, name)
+    before = _counts()
+    resp = _call(client, world["tokens"]["teen"], method, path, kwargs)
+    if set(caps) <= {"teams", "team_chat", "team_photos"}:
+        assert _error_of(resp) not in ("capability_denied", "account_locked"), name
+    else:
+        assert resp.status_code == 403
+        body = resp.get_json()
+        assert body["error"] == "capability_denied" and body["capability"] == "ask_rickie"
+        assert body["age_required"] is False
+        assert _counts() == before
+        assert provider_calls == []
+
+
+@pytest.mark.parametrize("name", GATED_NAMES)
+def test_teen_is_refused_everything_when_the_owner_sets_none(client, world, provider_calls,
+                                                            monkeypatch, name):
+    monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "none")
     _, method, path, kwargs, _caps = _request(world, name)
     before = _counts()
     resp = _call(client, world["tokens"]["teen"], method, path, kwargs)
@@ -416,12 +437,28 @@ def test_band_boundaries_err_towards_younger(month, year, band):
 
 
 def test_teen_policy_parsing(monkeypatch):
+    default = {"teams", "team_chat", "team_photos"}
     monkeypatch.delenv("STREAKFIT_TEEN_CAPABILITIES", raising=False)
-    assert appmod._teen_capabilities() is None
+    assert appmod._teen_capabilities() == default          # owner decision 3
+    assert "ask_rickie" not in appmod._teen_capabilities()
+    monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "  ")
+    assert appmod._teen_capabilities() == default
     monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "none")
     assert appmod._teen_capabilities() == frozenset()
     monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "teams, TEAM_CHAT, everything")
     assert appmod._teen_capabilities() == {"teams", "team_chat"}
+    monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", ",".join(appmod.CAPABILITIES))
+    assert "ask_rickie" in appmod._teen_capabilities()       # the override still works
+
+
+def test_an_unknown_teen_capability_is_warned_about_once(monkeypatch, caplog):
+    """Review B-1: parsed per value, not per request."""
+    monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "teams,typo_once_only")
+    appmod._TEEN_CAPS_PARSED.pop("teams,typo_once_only", None)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            assert appmod._teen_capabilities() == {"teams"}
+    assert caplog.text.count("typo_once_only") == 1
 
 
 # ── Every route is classified; a new one fails until someone decides ───────
@@ -469,6 +506,8 @@ EXEMPT = {
     "admin_photo_evidence": "operator", "admin_legal_hold": "operator",
     "admin_report_action": "operator", "admin_list_appeals": "operator",
     "admin_decide_appeal": "operator",
+    # child-safety L-1: the operator's locked-account list and deletion
+    "admin_list_locked_accounts": "operator", "admin_delete_locked_account": "operator",
 }
 
 

@@ -164,7 +164,8 @@ def test_m1_upgrades_and_downgrades_on_sqlite_and_refuses_while_a_team_is_ownerl
     os.close(fd)
     url = f'sqlite:///{path}'
     try:
-        up = _flask_db(url, 'upgrade')
+        # To M1 itself: a later head would be downgraded through first.
+        up = _flask_db(url, 'upgrade', 'a1c4e0f2b7d9')
         assert up.returncode == 0, up.stderr[-2000:]
         eng = create_engine(url)
         with eng.connect() as c:
@@ -182,7 +183,7 @@ def test_m1_upgrades_and_downgrades_on_sqlite_and_refuses_while_a_team_is_ownerl
         down = _flask_db(url, 'downgrade', 'd4f1b6e2a9c3')
         assert down.returncode == 0, down.stderr[-2000:]
         assert not _nullable_sqlite(eng)
-        up = _flask_db(url, 'upgrade')
+        up = _flask_db(url, 'upgrade', 'a1c4e0f2b7d9')
         assert up.returncode == 0 and _nullable_sqlite(eng)
         eng.dispose()
     finally:
@@ -204,7 +205,8 @@ def test_the_migration_is_the_single_head():
     from alembic.script import ScriptDirectory
     cfg = Config()
     cfg.set_main_option('script_location', str(ROOT / 'migrations'))
-    assert ScriptDirectory.from_config(cfg).get_heads() == ['a1c4e0f2b7d9']
+    # b8e3f1c5d7a2 (user.age_locked_at, child-safety L-1) builds on M1.
+    assert ScriptDirectory.from_config(cfg).get_heads() == ['b8e3f1c5d7a2']
 
 
 # ── P3: an owner may leave choosing nobody ────────────────────────────────
@@ -247,16 +249,18 @@ def test_no_owner_must_be_literally_true(client):
 
 
 def test_every_handover_today_is_refused_with_the_documented_message(client):
-    """P1 + P2 deferred: nothing records an age, so every real handover is 400."""
+    """P1: a member who has not told StreakFit they are an adult (here: never
+    answered the age question) can't be handed the team; the refusal is 400
+    with the documented message (finalised 2026-11-17, owner decision 8)."""
     o, otok = _person(client, 'ho_o')
     m, mtok = _person(client, 'ho_m')
     tid, code = _team(client, otok)
     _join(client, mtok, tid, code)
     expected = {
         'error': 'new_owner_not_eligible',
-        'message': "A team can only be handed to a member confirmed as an adult whose "
-                   "account has no restrictions. StreakFit can't confirm anyone's age "
-                   "yet, so for now you can leave the team without an owner instead."}
+        'message': "A team can only be handed to a member who has told StreakFit they "
+                   "are an adult and whose account has no restrictions. You can choose "
+                   "someone else, or leave the team without an owner instead."}
     for route in ('owner', 'leave'):
         r = client.post(f'/api/teams/{tid}/{route}', json={'new_owner_user_id': m},
                         headers=auth_headers(otok))
