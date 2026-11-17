@@ -134,16 +134,19 @@ def check_auth(api: ApiClient, tag: str) -> tuple[str | None, str, str]:
     # /api/register is capped at 5/minute and the limiter bucket is shared by
     # everything hitting this deploy. A 429 here means the window is busy, not
     # that registration is broken, so wait the window out and try once more.
-    status, body = api.request("POST", "/api/register", body={"username": username, "password": password})
+    status, body = api.request("POST", "/api/register", body={"username": username, "password": password,
+                                                           "birth_month": 1, "birth_year": 1990})
     if status == 429:
         warn("register hit the 5/min rate limit — waiting 65s for the window to clear")
         time.sleep(65)
-        status, body = api.request("POST", "/api/register", body={"username": username, "password": password})
+        status, body = api.request("POST", "/api/register", body={"username": username, "password": password,
+                                                           "birth_month": 1, "birth_year": 1990})
     if not check("register a throwaway account", status == 201, f"HTTP {status}"):
         return None, username, password
     residue.append(f"account {username} (delete via scripts/cleanup_qa_smoke.py)")
 
-    status, body = api.request("POST", "/api/login", body={"username": username, "password": password})
+    status, body = api.request("POST", "/api/login", body={"username": username, "password": password,
+                                                           "birth_month": 1, "birth_year": 1990})
     token = body.get("access_token") or body.get("token") if isinstance(body, dict) else None
     check("login returns a token", status == 200 and bool(token), f"HTTP {status}")
 

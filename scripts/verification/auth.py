@@ -8,7 +8,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from verification._client import run_module_standalone
-from verification._fixtures import (SMOKE_PASSWORD, ROLES, Scenario, create_and_join_team,
+from verification._fixtures import (SMOKE_PASSWORD, SMOKE_BIRTH, ROLES, Scenario, create_and_join_team,
                                     fetch_user_id, new_run_tag, register_and_login_users)
 
 
@@ -22,11 +22,21 @@ def run(api, results, scenario):
             status == 200 and me.get("username") == users[role]["username"],
             f"status={status} username={me.get('username')!r}",
         )
+        # The neutral age question (2026-11-16): an account that answered
+        # as an adult is recorded as one, is not asked again, is not locked.
+        # Tolerates a server that predates the field (key absent) or runs
+        # with STREAKFIT_AGE_POLICY=off (age_required is then False too).
+        if "age_required" in me:
+            results.check(
+                f"auth.age_answered_{role}",
+                me.get("age_required") is False and me.get("account_locked") is False,
+                f"age_band={me.get('age_band')!r} age_required={me.get('age_required')!r}",
+            )
 
     # Duplicate registration is rejected -- reuse role "a"'s username.
     status, _ = api.request(
         "POST", "/api/register",
-        body={"username": users["a"]["username"], "password": SMOKE_PASSWORD},
+        body={"username": users["a"]["username"], "password": SMOKE_PASSWORD, **SMOKE_BIRTH},
     )
     results.check("auth.duplicate_username_rejected", status == 400, f"status={status}")
 
@@ -99,7 +109,7 @@ def check_account_deletion(api, results, scenario):
         return
     leaver = f"qa_smoke_leaver_{scenario.run_tag}"
     status, _ = api.request("POST", "/api/register",
-                            body={"username": leaver, "password": SMOKE_PASSWORD})
+                            body={"username": leaver, "password": SMOKE_PASSWORD, **SMOKE_BIRTH})
     if status == 429:
         # By now the suite has registered four accounts and tried a duplicate,
         # and /api/register allows 5 a minute per client. On production that
@@ -107,11 +117,11 @@ def check_account_deletion(api, results, scenario):
         # audit 14.7). Wait the window out once; a second 429 still fails.
         _wait_out_register_window()
         status, _ = api.request("POST", "/api/register",
-                                body={"username": leaver, "password": SMOKE_PASSWORD})
+                                body={"username": leaver, "password": SMOKE_PASSWORD, **SMOKE_BIRTH})
     if not results.check("auth.delete_register_leaver", status == 201, f"status={status}"):
         return
     status, data = api.request("POST", "/api/login",
-                               body={"username": leaver, "password": SMOKE_PASSWORD})
+                               body={"username": leaver, "password": SMOKE_PASSWORD, **SMOKE_BIRTH})
     token = (data or {}).get("access_token")
     if not results.check("auth.delete_login_leaver", status == 200 and token, f"status={status}"):
         return
@@ -139,7 +149,7 @@ def check_account_deletion(api, results, scenario):
                   f"status={status} body={str(body)[:160]}")
 
     status, _ = api.request("POST", "/api/login",
-                            body={"username": leaver, "password": SMOKE_PASSWORD})
+                            body={"username": leaver, "password": SMOKE_PASSWORD, **SMOKE_BIRTH})
     results.check("auth.deleted_account_cannot_log_in", status == 401, f"status={status}")
 
 

@@ -362,6 +362,12 @@ async function loadTeams() {
     renderTeamsSection({ loading: true });
 
     var result = await api('/api/teams');
+    if (result && result.status === 403 && result.data
+            && result.data.error === 'capability_denied') {
+        renderTeamsSection({ unavailable: result.data });
+        updateTeamPaneVisibility(0);
+        return;
+    }
     if (!result || result.status !== 200) {
         renderTeamsSection({ error: true });
         return;
@@ -371,6 +377,24 @@ async function loadTeams() {
     updateTeamPaneVisibility((result.data || []).length);
 }
 
+// The server refused teams for this account (age policy). Says why, and when
+// the age question is unanswered, offers it. Never a team card.
+function _buildTeamsUnavailableCard(info) {
+    var wrap = document.createElement('div');
+    wrap.className = 'teams-error-state';
+    var msg = document.createElement('p');
+    msg.textContent = info.message || AGE_COPY.featureUnavailable;
+    wrap.appendChild(msg);
+    if (info.age_required) {
+        var answer = document.createElement('button');
+        answer.className = 'btn-primary teams-retry-btn';
+        answer.textContent = AGE_COPY.answerNow;
+        answer.onclick = openAgeQuestion;
+        wrap.appendChild(answer);
+    }
+    return wrap;
+}
+
 function renderTeamsSection(state) {
     var container = document.getElementById('teams-list');
     if (!container) return;
@@ -378,6 +402,11 @@ function renderTeamsSection(state) {
 
     if (state.guest) {
         container.appendChild(_buildGuestTeamsPreview());
+        return;
+    }
+
+    if (state.unavailable) {
+        container.appendChild(_buildTeamsUnavailableCard(state.unavailable));
         return;
     }
 
@@ -4467,6 +4496,11 @@ async function api(path, method, body) {
         };
     }
     if (data && data.refresh_required) _showRefreshPrompt(data.message);
+    // The age policy (server-enforced; this only explains a refusal).
+    if (res.status === 403 && data && token) {
+        if (data.error === 'account_locked') openLockedAccount(data.message);
+        else if (data.error === 'capability_denied' && data.age_required) openAgeQuestion();
+    }
     return { status: res.status, data: data };
 }
 
@@ -4732,9 +4766,24 @@ async function handleRegister(event) {
 
     var username = document.getElementById('reg-username').value.trim();
     var password = document.getElementById('reg-password').value;
+    var birth = _readBirthSelects('reg-birth-month', 'reg-birth-year');
+    if (!birth) {
+        setError('register-error', AGE_COPY.chooseBoth);
+        return;
+    }
 
-    var result = await api('/api/register', 'POST', { username: username, password: password });
+    var result = await api('/api/register', 'POST', {
+        username: username, password: password,
+        birth_month: birth.month, birth_year: birth.year
+    });
     if (!result) return;
+
+    if (result.status === 403 && result.data && result.data.error === 'not_eligible') {
+        // Soft anti-retry (FTC COPPA FAQ): this device stops offering sign-up.
+        try { localStorage.setItem('sf_age_gate', '1'); } catch (e) {}
+        _applySignupAgeGate(result.data.message);
+        return;
+    }
 
     if (result.status === 201) {
         var loginResult = await api('/api/login', 'POST', { username: username, password: password });
@@ -4832,6 +4881,11 @@ function handleLogout() {
 
 async function loadDashboard() {
     await loadUserPreferences();
+    if (currentUser && currentUser.account_locked) {
+        openLockedAccount();
+        return;
+    }
+    if (currentUser && currentUser.age_required) openAgeQuestion();
     await loadDailyExercises();
     await loadChallenges();
     checkRetentionPrompts();
@@ -8041,9 +8095,174 @@ async function handleCheckIn(id, btn) {
     }
 }
 
+// ── Age question (Route A proposal, 2026-11-16) ─────────────────────────────
+// Neutral by design: month and year, no default, every year listed, no hint
+// of an age limit, the same wording at sign-up and for existing accounts.
+// The server decides everything; nothing here is a control. ALL COPY IS
+// DRAFT pending owner approval (STREAKFIT_CHILD_SAFETY_DECISIONS.md).
+var AGE_COPY = {
+    question: 'When were you born?',
+    title: 'One quick question',
+    why: 'We ask everyone this once. Only an age range is kept, not your birthday.',
+    month: 'Month',
+    year: 'Year',
+    chooseBoth: 'Please choose the month and year you were born.',
+    continueBtn: 'Continue',
+    notNow: 'Not now',
+    answerNow: 'Answer the birthday question',
+    featureUnavailable: "This part of StreakFit isn't available on your account.",
+    signupUnavailable: "Sorry, you can't create a StreakFit account. You can still try today's mission without an account.",
+    lockedTitle: "This account can't be used",
+    locked: "StreakFit accounts are for people aged 13 and over, so this account can't be used. You can download your data or delete the account.",
+    download: 'Download my data',
+    deleteAcct: 'Delete my account',
+    logout: 'Log out'
+};
+var AGE_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+    'August', 'September', 'October', 'November', 'December'];
+
+function _fillBirthSelects(monthId, yearId) {
+    var m = document.getElementById(monthId);
+    var y = document.getElementById(yearId);
+    if (!m || !y || m.options.length) return;
+    function add(sel, value, label) {
+        var o = document.createElement('option');
+        o.value = value;
+        o.textContent = label;
+        sel.appendChild(o);
+    }
+    add(m, '', AGE_COPY.month);
+    AGE_MONTHS.forEach(function (name, i) { add(m, String(i + 1), name); });
+    add(y, '', AGE_COPY.year);
+    var now = new Date().getFullYear();
+    for (var yr = now; yr >= now - 120; yr--) add(y, String(yr), String(yr));
+    m.value = '';
+    y.value = '';
+}
+
+function _readBirthSelects(monthId, yearId) {
+    var m = document.getElementById(monthId);
+    var y = document.getElementById(yearId);
+    if (!m || !y || !m.value || !y.value) return null;
+    return { month: parseInt(m.value, 10), year: parseInt(y.value, 10) };
+}
+
+function _applySignupAgeGate(message) {
+    var form = document.getElementById('register-form');
+    if (form) form.hidden = true;
+    var note = document.getElementById('register-unavailable');
+    if (note) {
+        note.textContent = message || AGE_COPY.signupUnavailable;
+        note.hidden = false;
+    }
+}
+
+function _ageSheet(overlayClass) {
+    var overlay = document.createElement('div');
+    overlay.className = 'age-overlay ' + overlayClass;
+    var sheet = document.createElement('div');
+    sheet.className = 'danger-sheet age-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    overlay.appendChild(sheet);
+    return { overlay: overlay, sheet: sheet };
+}
+
+function _ageText(sheet, tag, cls, text) {
+    var el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = text;
+    sheet.appendChild(el);
+    return el;
+}
+
+function openAgeQuestion() {
+    if (document.querySelector('.age-overlay')) return;
+    var parts = _ageSheet('age-question-overlay');
+    var sheet = parts.sheet;
+    _ageText(sheet, 'h2', 'danger-title', AGE_COPY.title);
+    _ageText(sheet, 'p', 'danger-body', AGE_COPY.question);
+
+    var row = document.createElement('div');
+    row.className = 'age-question-row';
+    ['age-birth-month', 'age-birth-year'].forEach(function (id, i) {
+        var sel = document.createElement('select');
+        sel.id = id;
+        sel.className = 'age-select';
+        sel.setAttribute('aria-label', i === 0 ? 'Birth month' : 'Birth year');
+        row.appendChild(sel);
+    });
+    sheet.appendChild(row);
+    _ageText(sheet, 'p', 'danger-note', AGE_COPY.why);
+    var err = _ageText(sheet, 'p', 'danger-error', '');
+    err.setAttribute('role', 'alert');
+
+    var actions = document.createElement('div');
+    actions.className = 'danger-actions';
+    var later = document.createElement('button');
+    later.type = 'button';
+    later.className = 'danger-cancel age-later';
+    later.textContent = AGE_COPY.notNow;
+    later.addEventListener('click', function () { parts.overlay.remove(); });
+    var go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'btn-primary';
+    go.textContent = AGE_COPY.continueBtn;
+    go.addEventListener('click', async function () {
+        err.textContent = '';
+        var birth = _readBirthSelects('age-birth-month', 'age-birth-year');
+        if (!birth) { err.textContent = AGE_COPY.chooseBoth; return; }
+        go.disabled = true;
+        var result = await api('/api/me/age', 'POST',
+            { birth_month: birth.month, birth_year: birth.year });
+        go.disabled = false;
+        if (result && (result.status === 200 || result.status === 409)) {
+            parts.overlay.remove();
+            await loadDashboard();
+            return;
+        }
+        err.textContent = (result && result.data && result.data.message) || AGE_COPY.chooseBoth;
+    });
+    actions.appendChild(later);
+    actions.appendChild(go);
+    sheet.appendChild(actions);
+    document.body.appendChild(parts.overlay);
+    _fillBirthSelects('age-birth-month', 'age-birth-year');
+}
+
+function openLockedAccount(message) {
+    var existing = document.querySelector('.age-overlay');
+    if (existing && existing.classList.contains('age-locked-overlay')) return;
+    if (existing) existing.remove();
+    var parts = _ageSheet('age-locked-overlay');
+    var sheet = parts.sheet;
+    _ageText(sheet, 'h2', 'danger-title', AGE_COPY.lockedTitle);
+    _ageText(sheet, 'p', 'danger-body', message || AGE_COPY.locked);
+    var actions = document.createElement('div');
+    actions.className = 'age-locked-actions';
+    [[AGE_COPY.download, handleExportData, 'btn-primary'],
+     [AGE_COPY.deleteAcct, openDeleteAccount, 'danger-confirm'],
+     [AGE_COPY.logout, function () { parts.overlay.remove(); handleLogout(); }, 'danger-cancel']
+    ].forEach(function (spec) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = spec[2];
+        b.textContent = spec[0];
+        b.addEventListener('click', spec[1]);
+        actions.appendChild(b);
+    });
+    sheet.appendChild(actions);
+    document.body.appendChild(parts.overlay);
+}
+
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 async function init() {
+    _fillBirthSelects('reg-birth-month', 'reg-birth-year');
+    var gated = false;
+    try { gated = localStorage.getItem('sf_age_gate') === '1'; } catch (e) {}
+    if (gated) _applySignupAgeGate();
+
     var joinParam = new URLSearchParams(window.location.search).get('join');
     if (joinParam) {
         _pendingJoinCode = joinParam.trim().toUpperCase();
@@ -8440,6 +8659,8 @@ async function _sendCoachMessage(message, context) {
     } else if (result.status === 409 && result.data && result.data.error === 'rickie_off') {
         // Turned off on another device while this panel was open.
         _appendCoachMsg('coach', 'Rickie is turned off for this account. You can turn him back on in Settings.');
+    } else if (result.status === 403 && result.data && result.data.message) {
+        _appendCoachMsg('coach', result.data.message);
     } else if (result.status === 429) {
         _appendCoachMsg('coach', 'You’ve reached today’s question limit — come back tomorrow.');
     } else if (result.status !== 200) {

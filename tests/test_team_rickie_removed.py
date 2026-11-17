@@ -73,7 +73,10 @@ def test_the_teams_list_renders_only_real_teams_and_the_actions_card():
     appended = re.findall(r'container\.appendChild\((\w+)', body.group(1))
     assert appended == ['loading', 'errWrap', '_buildTeamCard', '_buildTeamActionsCard'] or \
            set(appended) <= {'loading', 'errWrap', '_buildTeamCard',
-                             '_buildTeamActionsCard', '_buildGuestTeamsPreview'}, (
+                             '_buildTeamActionsCard', '_buildGuestTeamsPreview',
+                             # the age-policy refusal card (2026-11-16): a
+                             # message, never a team
+                             '_buildTeamsUnavailableCard'}, (
         f'renderTeamsSection appends something unexpected: {appended}'
     )
     assert '_buildTeamCard' in appended and '_buildTeamActionsCard' in appended

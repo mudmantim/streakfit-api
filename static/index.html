@@ -79,9 +79,22 @@
                 <input id="reg-password" type="password" placeholder="Choose a password"
                        autocomplete="new-password" required minlength="8">
                 <p class="field-hint">At least 8 characters. No email needed — just a username.</p>
+                <!-- Neutral age question (DRAFT copy, awaiting owner approval).
+                     No default, every year listed, no hint of a "right" answer.
+                     Only an age band is kept; the month and year are not stored. -->
+                <fieldset class="age-question" id="reg-age-question">
+                    <legend class="age-question-legend">When were you born?</legend>
+                    <div class="age-question-row">
+                        <select id="reg-birth-month" class="age-select" required
+                                aria-label="Birth month"></select>
+                        <select id="reg-birth-year" class="age-select" required
+                                aria-label="Birth year"></select>
+                    </div>
+                </fieldset>
                 <button type="submit" class="btn-primary btn-full">Start free — takes 10 seconds</button>
                 <p id="register-error" class="error" role="alert"></p>
             </form>
+            <p id="register-unavailable" class="age-unavailable" hidden></p>
 
             <div class="auth-guest-divider"><span>or</span></div>
             <button class="btn-guest" onclick="handleGuestMode()">Peek at today's mission first — no signup</button>

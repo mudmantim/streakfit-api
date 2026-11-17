@@ -334,7 +334,9 @@ def make_user(app, tag: str, seed_days: list[int] | None = None):
     from app import DailyCompletion, User, db
 
     with app.app_context():
-        db.session.add(User(username=username, password_hash=generate_password_hash("x")))
+        # Synthetic QA accounts are adults (age policy, 2026-11-16).
+        db.session.add(User(username=username, password_hash=generate_password_hash("x"),
+                            age_band="adult"))
         db.session.commit()
         row = db.session.execute(db.select(User).where(User.username == username)).scalar_one()
         token = create_access_token(identity=str(row.id), expires_delta=dt.timedelta(hours=2))
@@ -1617,7 +1619,9 @@ def check_someone_can_actually_sign_up(b: Browser, base: str, app) -> None:
     username = f"uicheck_signup_{int(time.time() * 1000) % 1000000}"
     b.js("(function(){document.getElementById('reg-username').value="
          + json.dumps(username)
-         + "; document.getElementById('reg-password').value='Passw0rd!x'; return 1;})()")
+         + "; document.getElementById('reg-password').value='Passw0rd!x';"
+         + " document.getElementById('reg-birth-month').value='1';"
+         + " document.getElementById('reg-birth-year').value='1990'; return 1;})()")
     b.js("(()=>{const f=document.getElementById('register-form');"
          " f.dispatchEvent(new Event('submit',{cancelable:true})); return 1;})()")
     time.sleep(4.0)
@@ -2249,6 +2253,8 @@ def check_guest_finish_and_sign_up_tell_the_truth(b: Browser, base: str) -> None
     username = f"uicheck_guestup_{int(time.time() * 1000) % 1000000}"
     b.js(f"(()=>{{document.getElementById('reg-username').value={json.dumps(username)};"
          " document.getElementById('reg-password').value='GuestSignup123!';"
+         " document.getElementById('reg-birth-month').value='1';"
+         " document.getElementById('reg-birth-year').value='1990';"
          " document.getElementById('register-form').requestSubmit();})()")
     time.sleep(4.0)
     state = b.js("""(()=>({

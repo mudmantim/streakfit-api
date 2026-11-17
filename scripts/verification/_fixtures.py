@@ -16,6 +16,8 @@ import string
 import time
 
 SMOKE_PASSWORD = "SmokeTest123!"
+# Synthetic QA accounts answer the neutral age question as adults (2026-11-16).
+SMOKE_BIRTH = {"birth_month": 1, "birth_year": 1990}
 ROLES = ("a", "b", "c", "outsider")
 
 
@@ -48,7 +50,7 @@ def register_and_login_users(api, results, run_tag, roles=ROLES):
         username = f"qa_smoke_{role}_{run_tag}"
         status, _ = api.request(
             "POST", "/api/register",
-            body={"username": username, "password": SMOKE_PASSWORD},
+            body={"username": username, "password": SMOKE_PASSWORD, **SMOKE_BIRTH},
         )
         if not results.check(f"auth.register_{role}", status == 201, f"status={status}"):
             results.fatal(f"could not register {username} — nothing downstream can run without accounts")
