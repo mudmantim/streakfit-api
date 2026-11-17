@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#047857">
+    <meta name="referrer" content="no-referrer">
+    <title>StreakFit Kids mode</title>
+    <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/kids.css">
+</head>
+<body>
+    <!-- Kids mode (Route B, packet section 13/14). This page sends NOTHING to
+         the server: no fetch, no forms, no text boxes, no account, no
+         analytics. Progress lives in this browser's localStorage only. The
+         server serves it with connect-src 'none' (app.py kids_mode), so the
+         browser refuses any network call a later edit might add. -->
+    <header class="kids-header">
+        <img id="kids-rickie" class="kids-rickie" src="/static/rickie_happy.svg"
+             alt="Rickie" width="72" height="72">
+        <div class="kids-header-text">
+            <p class="kids-brand">StreakFit <span class="kids-badge">Kids mode</span></p>
+            <p id="kids-rickie-line" class="kids-rickie-line" aria-live="polite"></p>
+        </div>
+    </header>
+
+    <main class="kids-main">
+        <section class="kids-card kids-today" aria-labelledby="kids-today-title">
+            <h1 id="kids-today-title">Today's moves</h1>
+            <p class="kids-sub">Move at your own pace. If anything hurts, stop and tell a grown-up.</p>
+            <ol id="kids-moves" class="kids-moves"></ol>
+            <p id="kids-done" class="kids-done" hidden></p>
+            <p id="kids-unavailable" class="kids-sub" hidden>Today's moves couldn't load. Please try again later.</p>
+        </section>
+
+        <section class="kids-card" aria-labelledby="kids-progress-title">
+            <h2 id="kids-progress-title">Your progress</h2>
+            <dl class="kids-stats">
+                <div class="kids-stat"><dt>Days in a row</dt><dd id="kids-streak">0</dd></div>
+                <div class="kids-stat"><dt>Best run</dt><dd id="kids-best">0</dd></div>
+                <div class="kids-stat"><dt>Acorns</dt><dd id="kids-acorns">0</dd></div>
+            </dl>
+            <p class="kids-note">Any move counts for the day. Rest days are part of getting stronger, so come back whenever you like.</p>
+        </section>
+
+        <section class="kids-card" aria-labelledby="kids-discovery-title">
+            <h2 id="kids-discovery-title">Rickie's discovery</h2>
+            <p id="kids-discovery" class="kids-text"></p>
+            <h2 class="kids-joke-title">Joke of the day</h2>
+            <p id="kids-joke" class="kids-text"></p>
+        </section>
+
+        <section class="kids-card kids-about" aria-labelledby="kids-about-title">
+            <h2 id="kids-about-title">About Kids mode</h2>
+            <ul class="kids-about-list">
+                <li>You don't need an account. We don't ask for your name, an email or a password.</li>
+                <li>Your progress stays on this device. Nothing about you is sent to StreakFit.</li>
+                <li>If this browser's data is cleared, your progress is erased too.</li>
+                <li>A grown-up can delete Kids mode data at any time with the button below.</li>
+            </ul>
+            <button type="button" id="kids-delete" class="kids-btn kids-btn-quiet">Delete Kids mode data</button>
+            <div id="kids-delete-confirm" class="kids-confirm" hidden>
+                <p>Delete all Kids mode progress on this device? This can't be undone.</p>
+                <div class="kids-confirm-actions">
+                    <button type="button" id="kids-delete-yes" class="kids-btn kids-btn-danger">Yes, delete it</button>
+                    <button type="button" id="kids-delete-no" class="kids-btn kids-btn-quiet">Keep it</button>
+                </div>
+            </div>
+            <p id="kids-delete-done" class="kids-sub" role="status"></p>
+        </section>
+
+        <p class="kids-leave"><a id="kids-leave" href="/">Leave Kids mode</a></p>
+    </main>
+
+    <!--kids-content-->
+    <script src="/static/kids.js"></script>
+</body>
+</html>

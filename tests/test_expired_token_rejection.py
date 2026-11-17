@@ -58,6 +58,7 @@ PUBLIC = {
     'service_worker', 'health', 'api_health', 'build_identity', 'verification_self',
     'get_demo_daily', 'record_event', 'register', 'login',
     'privacy_page',                     # static draft policy page, no user data
+    'kids_mode',                        # Kids mode page: no account, sends nothing
 }
 DENIED = {401}       # an invalid token was 422 until fix/invalid-token-401
 # GET /api/daily creates the caller's mission for today. The only accepted

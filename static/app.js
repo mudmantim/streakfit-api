@@ -4438,6 +4438,9 @@ async function openMemoryBook() {
 // ── Analytics ─────────────────────────────────────────────────────────────────
 // Fire-and-forget. Swallows all errors — never affects user experience.
 function fireEvent(name) {
+    // Not even an anonymous count from a device that answered under 13 and
+    // is signed out (Route B: nothing is collected about a child).
+    if (_ageGated() && !localStorage.getItem('streakfit_token')) return;
     fetch('/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4601,8 +4604,11 @@ document.addEventListener('keydown', function (e) {
 });
 
 function showTab(name) {
+    var gated = name === 'register' && _ageGated();
     document.getElementById('login-form').hidden    = (name !== 'login');
-    document.getElementById('register-form').hidden = (name !== 'register');
+    // A device that answered under 13 is offered Kids mode where sign-up was.
+    document.getElementById('register-form').hidden = (name !== 'register') || gated;
+    if (gated) _showKidsModeOffer(); else _hideKidsModeOffer();
     document.getElementById('tab-login').classList.toggle('active',    name === 'login');
     document.getElementById('tab-register').classList.toggle('active', name === 'register');
     clearErrors();
@@ -4622,6 +4628,12 @@ function clearErrors() {
 // ── Guest Mode ────────────────────────────────────────────────────────────────
 
 function handleGuestMode() {
+    if (_ageGated()) {
+        // This device answered under 13: its no-account mode is Kids mode,
+        // which sends nothing (the guest peek counts anonymous events).
+        openKidsMode();
+        return;
+    }
     isGuest = true;
     _syncRickiePresence();    // guests are always 'full'
     guestCompleted = new Set();
@@ -4770,6 +4782,12 @@ async function handleRegister(event) {
         setError('register-error', AGE_COPY.chooseBoth);
         return;
     }
+    if (_ageGated() || _isUnder13(birth)) {
+        // Under 13: the chosen username and password never leave the device.
+        // The server applies the same rule to anything that reaches it.
+        _enterKidsModeOffer();
+        return;
+    }
 
     var result = await api('/api/register', 'POST', {
         username: username, password: password,
@@ -4777,10 +4795,10 @@ async function handleRegister(event) {
     });
     if (!result) return;
 
-    if (result.status === 403 && result.data && result.data.error === 'not_eligible') {
-        // Soft anti-retry (FTC COPPA FAQ): this device stops offering sign-up.
-        try { localStorage.setItem('sf_age_gate', '1'); } catch (e) {}
-        _applySignupAgeGate(result.data.message);
+    if (result.data && result.data.kids_mode === true) {
+        // The server's answer for under 13 (when this device's clock and the
+        // server's disagree near a birthday): no account, the Kids mode offer.
+        _enterKidsModeOffer(result.data.message);
         return;
     }
 
@@ -8112,15 +8130,21 @@ var AGE_COPY = {
     notNow: 'Not now',
     answerNow: 'Answer the birthday question',
     featureUnavailable: "This part of StreakFit isn't available on your account.",
-    // TODO(Route B, packet section 13): NOT FINAL. Becomes an offer of
-    // on-device Kids mode in the Kids mode follow-up; left as-is for now.
-    signupUnavailable: "Sorry, you can't create a StreakFit account. You can still try today's mission without an account.",
+    // Route B (packet sections 13-14): an under-13 answer is offered Kids
+    // mode, never a dead end. DRAFT copy for Tim's review (section 14); the
+    // server's wording (kids_mode_offer) is shown when it answers.
+    kidsOfferTitle: 'Try Kids mode',
+    kidsOffer: 'StreakFit accounts are for people aged 13 and over. Kids mode is for everyone younger: the same daily moves, with no account. Your progress stays on this device.',
+    kidsOfferStart: 'Start Kids mode',
+    kidsOfferLogin: 'Already have an account? Log in above.',
     lockedTitle: "This account can't be used",
-    locked: "StreakFit accounts are for people aged 13 and over, so this account can't be used and will be deleted after 30 days. You can download your data or delete the account now. Kids mode on this device is available instead.",
+    locked: "StreakFit accounts are for people aged 13 and over, so this account can't be used and will be deleted after 30 days. You can download your data or delete the account now. Kids mode on this device is available instead: it needs no account.",
+    useKids: 'Use Kids mode',
     download: 'Download my data',
     deleteAcct: 'Delete my account',
     logout: 'Log out'
 };
+var KIDS_MODE_URL = '/kids';
 var AGE_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
     'August', 'September', 'October', 'November', 'December'];
 
@@ -8150,14 +8174,50 @@ function _readBirthSelects(monthId, yearId) {
     return { month: parseInt(m.value, 10), year: parseInt(y.value, 10) };
 }
 
-function _applySignupAgeGate(message) {
+// This device answered the age question as under 13 (or opened Kids mode).
+// The soft anti-retry flag of the FTC COPPA FAQ: sign-up here shows the Kids
+// mode offer instead of the form. Log in stays available, for a grown-up
+// with an account on a shared device.
+function _ageGated() {
+    try { return localStorage.getItem('sf_age_gate') === '1'; } catch (e) { return false; }
+}
+
+// Under-13s are not blocked (FTC COPPA FAQ D.4/D.6): where sign-up was, an
+// offer of Kids mode, which needs no account and sends nothing about them.
+function _showKidsModeOffer(message) {
     var form = document.getElementById('register-form');
     if (form) form.hidden = true;
-    var note = document.getElementById('register-unavailable');
-    if (note) {
-        note.textContent = message || AGE_COPY.signupUnavailable;
-        note.hidden = false;
+    var offer = document.getElementById('kids-offer');
+    if (offer) {
+        var text = document.getElementById('kids-offer-text');
+        if (text) text.textContent = message || AGE_COPY.kidsOffer;
+        offer.hidden = false;
     }
+}
+
+function _hideKidsModeOffer() {
+    var offer = document.getElementById('kids-offer');
+    if (offer) offer.hidden = true;
+}
+
+// The same rule as the server's _age_band_from_birth: during the birth month
+// the birthday is assumed not to have happened yet (the safe direction).
+function _isUnder13(birth) {
+    var now = new Date();
+    var age = now.getFullYear() - birth.year - ((now.getMonth() + 1) <= birth.month ? 1 : 0);
+    return age < 13;
+}
+
+function _enterKidsModeOffer(message) {
+    try { localStorage.setItem('sf_age_gate', '1'); } catch (e) {}
+    var form = document.getElementById('register-form');
+    if (form) form.reset();
+    _showKidsModeOffer(message);
+}
+
+function openKidsMode() {
+    try { localStorage.setItem('sf_age_gate', '1'); } catch (e) {}
+    window.location.assign(KIDS_MODE_URL);
 }
 
 function _ageSheet(overlayClass) {
@@ -8243,7 +8303,16 @@ function openLockedAccount(message) {
     _ageText(sheet, 'p', 'danger-body', message || AGE_COPY.locked);
     var actions = document.createElement('div');
     actions.className = 'age-locked-actions';
-    [[AGE_COPY.download, handleExportData, 'btn-primary'],
+    // Review K-1: the notice's Kids mode is real. Leaving for it signs this
+    // device out of the locked account; nothing of the account goes along.
+    function useKids() {
+        parts.overlay.remove();
+        _resetAccountState();
+        localStorage.removeItem('streakfit_token');
+        openKidsMode();
+    }
+    [[AGE_COPY.useKids, useKids, 'btn-primary age-use-kids'],
+     [AGE_COPY.download, handleExportData, 'btn-secondary'],
      [AGE_COPY.deleteAcct, openDeleteAccount, 'danger-confirm'],
      [AGE_COPY.logout, function () { parts.overlay.remove(); handleLogout(); }, 'btn-secondary']
     ].forEach(function (spec) {
@@ -8262,9 +8331,7 @@ function openLockedAccount(message) {
 
 async function init() {
     _fillBirthSelects('reg-birth-month', 'reg-birth-year');
-    var gated = false;
-    try { gated = localStorage.getItem('sf_age_gate') === '1'; } catch (e) {}
-    if (gated) _applySignupAgeGate();
+    if (_ageGated()) _showKidsModeOffer();
 
     var joinParam = new URLSearchParams(window.location.search).get('join');
     if (joinParam) {

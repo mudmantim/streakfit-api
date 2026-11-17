@@ -1,4 +1,4 @@
-const CACHE = 'streakfit-v1018';
+const CACHE = 'streakfit-v1019';
 // Executable/style assets (app.js, rickie-roam.js, style.css) are intentionally
 // NOT precached here: the document now requests them with a content-hash query
 // (`?v=...`, see app.py), so they are cache-first at runtime under version-tied
@@ -37,6 +37,27 @@ self.addEventListener('fetch', function (e) {
   if (url.pathname.startsWith('/api/') || url.pathname === '/'
       || url.pathname === '/privacy') {
     e.respondWith(fetch(e.request));
+    return;
+  }
+
+  // Kids mode (/kids) keeps working offline: the page is fetched fresh when
+  // there is a network and the last copy is used when there is not. It holds
+  // only the day's moves and lines -- nothing about anybody -- and its own
+  // scripts are cached below under their versioned URLs.
+  if (url.pathname === '/kids') {
+    e.respondWith(
+      fetch(e.request).then(function (response) {
+        if (response.ok) {
+          var copy = response.clone();
+          caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
+        }
+        return response;
+      }).catch(function () {
+        return caches.match(e.request).then(function (cached) {
+          return cached || Response.error();
+        });
+      })
+    );
     return;
   }
 

@@ -1003,31 +1003,34 @@ def _teen_capabilities():
 AGE_POLICY_ENV = 'STREAKFIT_AGE_POLICY'
 
 # Accounts are 13+ (decision packet STREAKFIT_CHILD_SAFETY_DECISIONS.md). Tim
-# chose Route B on 2026-11-17 (section 13): under-13s get an on-device Kids
-# mode with no account, which is NOT built yet. The wording below is the
-# section 9 copy as approved on 2026-11-17 (decision 8), except
-# 'not_eligible', which stays a draft until Kids mode replaces it.
+# chose Route B on 2026-11-17 (section 13, mixed audience): under-13s are not
+# blocked. An under-13 answer is offered Kids mode (/kids): the daily moves on
+# this device with no account, and nothing about the child sent to the
+# server (FTC COPPA FAQ D.4/D.6). The wording below is the section 9 copy as
+# approved on 2026-11-17 (decision 8); the two Kids mode lines are DRAFT for
+# Tim's review (packet section 14).
 # 'account_locked' is a template: use _account_locked_message(), which fills
 # in the retention window.
+KIDS_MODE_URL = '/kids'
+
 AGE_SCREEN_MESSAGES = {
     'age_required': "Please tell us the month and year you were born to continue.",
     'age_invalid': "Please choose the month and year you were born.",
-    # TODO(Route B, packet section 13): NOT FINAL. This dead end becomes an
-    # offer of on-device Kids mode in the Kids mode follow-up; left as-is.
-    'not_eligible': ("Sorry, you can't create a StreakFit account. You can "
-                     "still try today's mission without an account."),
+    # DRAFT (packet section 14): the under-13 answer is an offer, not a dead end.
+    'kids_mode_offer': ("StreakFit accounts are for people aged 13 and over. "
+                        "Kids mode is for everyone younger: the same daily moves, "
+                        "with no account. Your progress stays on this device."),
     'capability_age_required': ("Please answer the birthday question first. "
                                 "It only takes a moment."),
     'capability_denied': "This part of StreakFit isn't available on your account.",
     # Owner decision 4 (2026-11-17): a locked account is deleted after the
-    # retention window, with a short notice saying so. Section 13 (Route B,
-    # 2026-11-17): the notice also points to Kids mode on this device.
-    # NOTE: Kids mode is not built yet (separate follow-up task).
+    # retention window, with a short notice saying so. Section 13 (Route B):
+    # the notice also offers Kids mode, which exists (/kids, review K-1).
     'account_locked': ("StreakFit accounts are for people aged 13 and over, so "
                        "this account can't be used and will be deleted after "
                        "{days} days. You can download your data or delete the "
                        "account now. Kids mode on this device is available "
-                       "instead."),
+                       "instead: it needs no account."),
     'age_already_set': "Your answer has already been saved.",
 }
 
@@ -1279,7 +1282,8 @@ def _enforce_child_account_lock():
     if user is None or _age_band(user) != AGE_CHILD:
         return None
     return jsonify({"error": "account_locked",
-                    "message": _account_locked_message()}), 403
+                    "message": _account_locked_message(),
+                    "kids_mode_url": KIDS_MODE_URL}), 403
 
 
 def _ratelimit_backend_check():
@@ -3934,6 +3938,96 @@ def privacy_page():
     return resp
 
 
+# ── Kids mode (Route B, packet section 13/14) ──────────────────────────────
+#
+# FTC COPPA FAQ D.4/D.6 (mixed audience): an under-13 answer is not blocked,
+# it is offered Kids mode, which collects, uses and discloses NO personal
+# information:
+#
+#   * no account, no username, no password, no email;
+#   * progress is kept in this browser's localStorage only (static/kids.js);
+#   * the page makes NO call to /api/: everything it shows is embedded in the
+#     page below, and its Content-Security-Policy says connect-src 'none', so
+#     the browser itself refuses fetch, XHR, sendBeacon, WebSocket and
+#     EventSource from it (and so no analytics event, not even an anonymous
+#     count);
+#   * no chat, photos, free text, Ask Rickie or any AI, teams or notifications;
+#   * this server sets no cookie, on this page or anywhere else.
+#
+# What the server still sees is what serving any page needs: the request IP
+# and user agent of the GETs for this page and its static files (FAQ J.5,
+# support for internal operations; the packet lists this for confirmation).
+#
+# Content: the beginner exercises (every one is family_friendly), and only
+# content-store items with min_age <= KIDS_MAX_CONTENT_AGE.
+KIDS_MAX_CONTENT_AGE = 12
+_KIDS_DISCOVERY_TYPES = ('fact', 'movement', 'riddle', 'rickie')
+KIDS_PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; "
+                 "img-src 'self'; connect-src 'none'; form-action 'none'; "
+                 "base-uri 'none'; object-src 'none'; frame-ancestors 'none'")
+_KIDS_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'kids.html')
+
+
+def _kids_content():
+    """Everything Kids mode shows, chosen once. Identical for every visitor:
+    it depends on nothing about the request."""
+    import streakfit_content
+    exercises = {}
+    for category, options in EXERCISE_LIBRARY['beginner'].items():
+        picks = [{"key": ex['key'], "name": ex['name'], "category": category,
+                  "reps_or_duration": ex['reps_or_duration'],
+                  "instructions": ex['instructions'],
+                  "image_url": f"/static/exercises/{ex['key']}.svg"}
+                 for ex in options
+                 if ex.get('family_friendly') and not ex.get('retired')]
+        if picks:
+            exercises[category] = picks
+    young = [i for i in streakfit_content.SERVED
+             if int(i.get('min_age', 99)) <= KIDS_MAX_CONTENT_AGE]
+    return {
+        "max_content_age": KIDS_MAX_CONTENT_AGE,
+        "exercises": exercises,
+        "discoveries": [{"text": i['text'], "type": i['type']}
+                        for i in young if i['type'] in _KIDS_DISCOVERY_TYPES],
+        "jokes": [i['text'] for i in young if i['type'] == 'joke'],
+    }
+
+
+def _render_kids_html():
+    cached = _ASSET_VERSION_CACHE.get('__rendered_kids__')
+    if cached is not None:
+        return cached
+    with open(_KIDS_PAGE, encoding='utf-8') as fh:
+        html = fh.read()
+
+    def stamp(m):
+        v = _asset_version(m.group(2))
+        return m.group(0) if not v else f'{m.group(1)}{m.group(2)}?v={v}{m.group(3)}'
+
+    html = _VERSIONABLE_ASSET.sub(stamp, html)
+    # Data, not code: a JSON block the script reads. '<' is escaped so no
+    # text in the content store can close the element early.
+    payload = json.dumps(_kids_content(), ensure_ascii=False).replace('<', '\\u003c')
+    html = html.replace('<!--kids-content-->',
+                        '<script id="kids-content" type="application/json">'
+                        + payload + '</script>')
+    _ASSET_VERSION_CACHE['__rendered_kids__'] = html
+    return html
+
+
+@app.route('/kids')
+def kids_mode():
+    """Kids mode: no account, nothing sent. GET only; reads nothing from the
+    request (no query string, no header, no cookie) and writes nothing."""
+    resp = app.make_response(_render_kids_html())
+    resp.headers['Content-Type'] = 'text/html; charset=utf-8'
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.headers['Content-Security-Policy'] = KIDS_PAGE_CSP
+    # Its static files are fetched without even the page's own address.
+    resp.headers['Referrer-Policy'] = 'no-referrer'
+    return resp
+
+
 @app.route('/sw.js')
 def service_worker():
     # Served at root (not /static/sw.js) so its default scope covers the
@@ -5760,8 +5854,12 @@ def register():
                             "message": AGE_SCREEN_MESSAGES['age_invalid']}), 400
         age_band = _age_band_from_birth(*birth)
         if age_band == AGE_CHILD:
-            return jsonify({"error": "not_eligible",
-                            "message": AGE_SCREEN_MESSAGES['not_eligible']}), 403
+            # Route B (packet section 13): not a refusal but an offer. No
+            # account, no row, no log line; the page opens Kids mode, which
+            # runs on the device and sends nothing about the child.
+            return jsonify({"account_created": False, "kids_mode": True,
+                            "kids_mode_url": KIDS_MODE_URL,
+                            "message": AGE_SCREEN_MESSAGES['kids_mode_offer']}), 200
 
     # D-R5-3: the QA prefix, and anything that folds to it, is reserved --
     # answered exactly like a taken name. The tooling may use the exact
@@ -5911,6 +6009,8 @@ def _age_state_for(user):
         "account_locked": locked,
         # What the locked sheet says, with the retention window filled in.
         "account_locked_message": _account_locked_message() if locked else None,
+        # Where the locked sheet's "Use Kids mode" button goes (review K-1).
+        "kids_mode_url": KIDS_MODE_URL if locked else None,
         "capabilities": {cap: (can(user, cap, record=False)[0] if enforced else True)
                          for cap in CAPABILITIES},
     }
@@ -6264,11 +6364,18 @@ def delete_my_account():
     # A dry run first, so a blocked deletion tells the person WHY instead of
     # failing opaquely. Team owners are blocked by policy (ADR-0007): deleting
     # them would tear down a team other people are still using.
-    plan = delete_user_account(user_id, dry_run=True)
+    # Review S-2: a LOCKED account (child band, policy enforced) cannot use
+    # Leave Team, so a team it owns with other people in it must not block
+    # the deletion its notice promises ("delete the account now"). It goes
+    # through the locked-account path the operator uses: such a team is
+    # handed to the longest-standing adult member, or left ownerless
+    # (owner_departs). No audit row: this is the person's own deletion.
+    locked_child = _age_policy_enforced() and _age_band(user) == AGE_CHILD
+    plan = delete_user_account(user_id, dry_run=True, locked_child_only=locked_child)
     if plan.get("blocked"):
         return _account_deletion_refusal(plan)
 
-    report = delete_user_account(user_id, dry_run=False)
+    report = delete_user_account(user_id, dry_run=False, locked_child_only=locked_child)
     if report.get("blocked"):
         # Something that blocks appeared between the plan and the lock -- a
         # report filed about them a moment ago. Same answer as above.
@@ -6333,6 +6440,8 @@ def export_my_data():
             "acorns_spent": user.acorns_spent,
             # Only the band is held; the month and year answered are never stored.
             "age_band": user.age_band,
+            # When the band locked the account (review N-7); null otherwise.
+            "age_locked_at": user.age_locked_at.isoformat() if user.age_locked_at else None,
         },
         # What is kept, and for how long. An export that lists rows without
         # saying when they go is only half an answer, and the half it leaves
@@ -9464,6 +9573,15 @@ def leave_team(team_id):
     is_owner = team is not None and team.created_by_user_id == user_id
     if team is not None and (is_owner or team.created_by_user_id is None):
         others = [m for m in _team_member_ids_in_order(team_id) if m != user_id]
+        # Review S-1: a hidden (locked, child-band) member is not someone the
+        # leaver can see, pick or hand the team to, so they do not count here.
+        # The leaver gets exactly what their roster shows: with only hidden
+        # members left, the sole-owner confirmation and outcome. No answer
+        # differs from a solo team's, so nothing says anyone hidden is there.
+        # Policy off: nobody is hidden and this is the old rule.
+        hidden = _child_band_ids(others)
+        if hidden:
+            others = [m for m in others if m not in hidden]
         if others and is_owner:
             if no_owner:
                 # P3: nobody is ever forced to take a team, and an owner can
@@ -15243,6 +15361,15 @@ def _owned_team_plan(user_id, owner_departs=False):
         members = [uid for uid, _alive, _band in rows]
         bands = {uid: band for uid, alive, band in rows if alive}
         others = [m for m in members if m != user_id]
+        if user_id in members and not owner_departs:
+            # Review S-1: the same rule as leave_team. While the policy is
+            # enforced a hidden (child-band) member is invisible to the owner,
+            # so a team whose only other members are hidden is planned as the
+            # owner sees it: theirs alone, deleted with the account (kept,
+            # ownerless, if a report holds it) -- never a 'pick' they cannot
+            # make and a 409 that would reveal someone is there.
+            others = [m for m in others
+                      if not (m in bands and _hidden_band_value(bands[m]))]
         entry = {"team_id": team_id, "action": TEAM_OWNER_DELETE,
                  "new_owner_user_id": None, "refusals": []}
         if not others:
@@ -15793,6 +15920,13 @@ def admin_delete_locked_account(user_id):
     (`not_locked`) or whose deletion a pending report or legal hold blocks.
     """
     _require_admin_secret()
+    if not _age_policy_enforced():
+        # Review N-1: with STREAKFIT_AGE_POLICY=off nothing is locked (a
+        # child-band account is usable again), so there is no locked account
+        # to delete. The sweep and the CLI already stop here too.
+        return jsonify({"error": "policy_off",
+                        "message": "The age policy is off, so no account is "
+                                   "locked and none is deleted from here."}), 409
     data = request.get_json(silent=True)
     confirm = isinstance(data, dict) and data.get('confirm') is True
     report = _delete_locked_child_account(user_id, 'operator', dry_run=not confirm)

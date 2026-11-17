@@ -388,7 +388,9 @@ def test_signup_under_13_creates_nothing_and_logs_nothing(client, app, caplog):
     before = User.query.count()
     with caplog.at_level(logging.DEBUG):
         r = _register(client, "synth_young_signup", birth_month=6, birth_year=year)
-    assert r.status_code == 403 and r.get_json()["error"] == "not_eligible"
+    # Route B (packet section 13): not a dead end -- an offer of Kids mode.
+    assert r.status_code == 200 and r.get_json()["kids_mode"] is True
+    assert r.get_json()["account_created"] is False
     assert User.query.count() == before
     assert User.query.filter_by(username="synth_young_signup").first() is None
     assert str(year) not in caplog.text and "synth_young_signup" not in caplog.text
@@ -496,7 +498,8 @@ EXEMPT = {
     # no account
     "register": "asks the age question", "login": "auth", "get_demo_daily": "guest",
     "record_event": "event name only, no user id", "frontend": "page", "privacy_page": "page",
-    "service_worker": "page", "static": "assets", "health": "ops", "api_health": "ops",
+    "service_worker": "page", "static": "assets",
+    "kids_mode": "Kids mode page: no account, reads nothing, embedded content only", "health": "ops", "api_health": "ops",
     "build_identity": "ops", "verification_self": "ops",
     # operator only (admin auth)
     "admin_dashboard": "operator", "admin_stats": "operator", "admin_project_status": "operator",

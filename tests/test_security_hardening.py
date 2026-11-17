@@ -3,9 +3,9 @@
 S4  Malformed credentials are a 400, never a 500. A number, list or object
     where a string belongs used to reach `.strip()`, `len()` or the password
     hasher and come back as "Internal server error".
-S3  The seven moderation routes are rate limited. They checked X-Admin-Secret
+S3  The moderation routes (seven, plus the two L-1 locked-account routes) are rate limited. They checked X-Admin-Secret
     correctly but had no throttle at all; failures are now charged to one
-    bucket shared by all seven, so guesses cannot be spread across routes.
+    bucket shared by all of them, so guesses cannot be spread across routes.
 D1  Effort and skill changes name the day the page is showing. A page open
     since yesterday could rebuild or ease TODAY's five after midnight; now it
     gets 409 day_changed and nothing is written. A page that sends no day (a
@@ -140,6 +140,9 @@ MODERATION_ROUTES = [
     ('POST', '/api/admin/reports/nope/action'),
     ('GET', '/api/admin/appeals'),
     ('POST', '/api/admin/appeals/nope/decide'),
+    # child-safety L-1 (review N-8): the locked-account list and deletion
+    ('GET', '/api/admin/locked-accounts'),
+    ('POST', '/api/admin/locked-accounts/999999/delete'),
 ]
 
 
@@ -166,7 +169,7 @@ def test_authorization_is_unchanged(client, limiter_on, method, path):
     assert _call(client, method, path, secret=SECRET).status_code not in (403, 429)
 
 
-def test_wrong_secrets_are_throttled_across_all_seven_routes_together(client, limiter_on):
+def test_wrong_secrets_are_throttled_across_all_admin_routes_together(client, limiter_on):
     seen = []
     for i in range(14):
         method, path = MODERATION_ROUTES[i % len(MODERATION_ROUTES)]
@@ -201,8 +204,10 @@ def test_an_operator_with_the_right_secret_is_never_charged_for_failures(client,
         assert _call(client, 'GET', '/api/admin/reports', secret=SECRET).status_code == 200
 
 
-def test_a_write_route_has_its_own_ceiling(client, limiter_on):
-    codes = [_call(client, 'POST', '/api/admin/reports/nope/action', secret=SECRET).status_code
+@pytest.mark.parametrize('path', ['/api/admin/reports/nope/action',
+                                  '/api/admin/locked-accounts/999999/delete'])
+def test_a_write_route_has_its_own_ceiling(client, limiter_on, path):
+    codes = [_call(client, 'POST', path, secret=SECRET).status_code
              for _ in range(31)]
     assert 429 not in codes[:30], codes
     assert codes[30] == 429, codes

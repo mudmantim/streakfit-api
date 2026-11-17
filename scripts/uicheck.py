@@ -211,6 +211,10 @@ class Browser:
             raise EnvironmentError("Chrome did not expose a debugging target")
         self.ws = _WS(target["webSocketDebuggerUrl"])
         self._id = 0
+        # CDP events that arrive while a call waits. Kept only while a check
+        # asked for them (start_events), so the run does not hoard them.
+        self.events: list[dict] = []
+        self._keep_events = False
         self.call("Page.enable")
         self.call("Runtime.enable")
         self.call(
@@ -224,6 +228,10 @@ class Browser:
         self.ws.send(json.dumps({"id": mid, "method": method, "params": params}))
         while True:
             msg = json.loads(self.ws.recv())
+            if "method" in msg and "id" not in msg:
+                if self._keep_events:
+                    self.events.append(msg)
+                continue
             if msg.get("id") == mid:
                 if "error" in msg:
                     raise RuntimeError(f"{method}: {msg['error']}")
@@ -236,6 +244,16 @@ class Browser:
             desc = r["exceptionDetails"].get("exception", {}).get("description", "")
             raise RuntimeError(f"page JS threw: {desc or r['exceptionDetails'].get('text')}")
         return r.get("result", {}).get("value")
+
+    def start_events(self) -> None:
+        self.events = []
+        self._keep_events = True
+
+    def stop_events(self) -> list[dict]:
+        self.js("1")                    # drain whatever is already queued
+        self._keep_events = False
+        out, self.events = self.events, []
+        return out
 
     def goto(self, url: str, wait: float = 2.5) -> None:
         self.call("Page.navigate", url=url)
@@ -1639,9 +1657,13 @@ def check_the_age_question(b: "Browser", base: str, app) -> None:
     check(bool(b.js("document.documentElement.scrollWidth <= window.innerWidth")),
           "and fits the phone width")
 
-    # A year comfortably under 13 at any date: under-13 answers create nothing.
+    # A year comfortably under 13 at any date. Route B (packet section 13):
+    # not a dead end but an offer of Kids mode, and the chosen username and
+    # password never leave the device.
     from app import User, db
     young = f"uicheck_young_{int(time.time() * 1000) % 1000000}"
+    b.call("Network.enable")
+    b.start_events()
     b.js("(()=>{document.getElementById('reg-username').value=" + json.dumps(young) + ";"
          " document.getElementById('reg-password').value='Passw0rd!x';"
          " document.getElementById('reg-birth-month').value='3';"
@@ -1649,20 +1671,43 @@ def check_the_age_question(b: "Browser", base: str, app) -> None:
          " document.getElementById('register-form').dispatchEvent(new Event('submit',{cancelable:true}));"
          " return 1;})()")
     time.sleep(3.0)
-    if b.js("document.getElementById('register-error').textContent.indexOf('wait')>=0"):
-        bad("the under-13 sign-up hit the register rate limit; re-run after a minute")
-        return
+    sent = [e["params"]["request"] for e in b.stop_events()
+            if e.get("method") == "Network.requestWillBeSent"]
+    b.call("Network.disable")
+    check(not [r for r in sent if r["method"] != "GET"],
+          "an under-13 answer sends nothing: no sign-up request, no event",
+          str([(r["method"], r["url"]) for r in sent]))
     st = b.js("[document.getElementById('register-form').hidden,"
-              " document.getElementById('register-unavailable').hidden,"
-              " localStorage.getItem('sf_age_gate')]")
-    check(st == [True, False, "1"], "an under-13 answer hides sign-up and says why", str(st))
+              " document.getElementById('kids-offer').hidden,"
+              " localStorage.getItem('sf_age_gate'),"
+              " document.getElementById('reg-username').value]")
+    check(st == [True, False, "1", ""],
+          "it hides sign-up, offers Kids mode instead, and forgets the typed name", str(st))
+    offer = b.js("document.getElementById('kids-offer').innerText") or ""
+    check("Kids mode" in offer and "no account" in offer and "Sorry" not in offer,
+          "the offer is kind and says there is no account", offer[:160])
+    link = b.js("(()=>{const a=document.getElementById('kids-offer-start');"
+                " return a ? [a.textContent.trim(), a.getAttribute('href')] : null;})()")
+    check(link == ["Start Kids mode", "/kids"], "and leads into Kids mode", str(link))
     with app.app_context():
         made = db.session.execute(db.select(User.id).where(User.username == young)).first()
     check(made is None, "and no account was created")
     b.goto(base + "/", wait=2.0)
-    check(b.js("document.getElementById('register-form').hidden") is True,
-          "and this device still doesn't offer sign-up after a reload")
-    check(bool(b.js("!!document.getElementById('login-form')")), "logging in stays available")
+    check(b.js("[document.getElementById('register-form').hidden,"
+               " document.getElementById('kids-offer').hidden]") == [True, False],
+          "after a reload this device still offers Kids mode, not sign-up")
+    b.js("showTab('login'); showTab('register'); 1")
+    check(b.js("[document.getElementById('register-form').hidden,"
+               " document.getElementById('kids-offer').hidden]") == [True, False],
+          "and the Register tab shows the offer again rather than the form")
+    b.js("showTab('login'); 1")
+    check(b.js("!document.getElementById('login-form').hidden") is True,
+          "logging in stays available (a grown-up on a shared device)")
+    b.js("(()=>{const x=document.querySelector('.btn-guest'); if(x) x.click(); return 1;})()")
+    time.sleep(2.0)
+    check(b.js("location.pathname") == "/kids",
+          "and the no-signup peek takes this device to Kids mode", str(b.js("location.pathname")))
+    b.goto(base + "/", wait=1.0)
     b.reset_storage()
 
     # An account from before the question.
@@ -1705,8 +1750,8 @@ def check_the_age_question(b: "Browser", base: str, app) -> None:
     check(bool(b.js("!!document.querySelector('.age-locked-overlay')")),
           "a child-band account sees why it can't be used")
     labels = b.js("[...document.querySelectorAll('.age-locked-overlay button')].map(x=>x.textContent)")
-    check(labels == ["Download my data", "Delete my account", "Log out"],
-          "and can only download its data, delete it, or log out", str(labels))
+    check(labels == ["Use Kids mode", "Download my data", "Delete my account", "Log out"],
+          "and can only use Kids mode, download its data, delete it, or log out", str(labels))
     notice = b.js("(()=>{const e=document.querySelector('.age-locked-overlay .danger-body');"
                   " return e ? e.textContent : '';})()") or ""
     check("will be deleted after 30 days" in notice and "delete the account now" in notice
@@ -1714,11 +1759,172 @@ def check_the_age_question(b: "Browser", base: str, app) -> None:
           "and is told it will be deleted after 30 days, can download or delete now, "
           "and that Kids mode is available instead",
           notice[:200])
-    b.js("[...document.querySelectorAll('.age-locked-overlay button')][1].click()")
+    b.js("[...document.querySelectorAll('.age-locked-overlay button')][2].click()")
     time.sleep(1.0)
     check(bool(b.js("!!document.querySelector('.danger-overlay')")),
           "'Delete my account' opens the delete sheet above it")
+    # Review K-1: the Kids mode the notice offers exists, and going there
+    # signs this device out of the locked account.
+    b.goto(base + "/", wait=3.0)
+    b.js("[...document.querySelectorAll('.age-locked-overlay button')]"
+         ".find(x=>x.textContent==='Use Kids mode').click()")
+    time.sleep(2.5)
+    st = b.js("[location.pathname, localStorage.getItem('streakfit_token'),"
+              " localStorage.getItem('sf_age_gate'), !!document.getElementById('kids-moves')]")
+    check(st == ["/kids", None, "1", True],
+          "'Use Kids mode' opens Kids mode and leaves no account token behind", str(st))
+    b.goto(base + "/", wait=1.0)
     b.reset_storage()
+
+# Records every call the page's own code tries to make, before any script
+# runs: fetch, XHR, sendBeacon, WebSocket, EventSource. A browser-level
+# Network capture runs beside it, so a request made some other way is seen too.
+_NET_PROBE = """(()=>{window.__netlog=[];const log=(k,u,m)=>window.__netlog.push([k,String(u),m||'GET']);
+const f=window.fetch; window.fetch=function(u,o){log('fetch',u&&u.url||u,o&&o.method);return f.apply(this,arguments);};
+const xo=XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open=function(m,u){log('xhr',u,m);return xo.apply(this,arguments);};
+if(navigator.sendBeacon){const sb=navigator.sendBeacon.bind(navigator); navigator.sendBeacon=function(u,d){log('beacon',u,'POST');return sb(u,d);};}
+const W=window.WebSocket; window.WebSocket=function(u,p){log('websocket',u);return new W(u,p);};
+const E=window.EventSource; if(E){window.EventSource=function(u,c){log('eventsource',u);return new E(u,c);};}
+})();"""
+
+
+def check_kids_mode(b: "Browser", base: str, app) -> None:
+    """Kids mode (Route B, packet sections 13-14): for an under-13, nothing
+    personal is collected, used or disclosed. In a real browser: every
+    request the page makes is a GET for the page or one of its own static
+    files, with no query beyond an asset version, no cookie and no
+    Authorization header -- even with an adult's token in this browser --
+    and no POST at all (so no analytics event, not even an anonymous count).
+    Progress stays in localStorage under sf_kids_*, and the grown-up's
+    delete button removes all of it."""
+    print("\nKids mode")
+    origin = urlparse(base)
+    b.goto(base + "/", wait=1.0)
+    b.reset_storage()
+    # A shared device: a grown-up is signed in in this browser. Kids mode
+    # must never send (or even read) that token.
+    _u, adult_token = make_user(app, "kids_shared_adult")
+    b.js(f"localStorage.setItem('streakfit_token', {json.dumps(adult_token)}); 1")
+    probe = b.call("Page.addScriptToEvaluateOnNewDocument", source=_NET_PROBE)
+    b.call("Network.enable")
+    b.start_events()
+    b.goto(base + "/kids", wait=3.0)
+    moves = b.js("[...document.querySelectorAll('#kids-moves .kids-move')].map(x=>x.dataset.key)") or []
+    check(len(moves) == 5, "Kids mode shows five moves for today", str(moves))
+    texts = b.js("[document.getElementById('kids-rickie-line').textContent,"
+                 " document.getElementById('kids-discovery').textContent,"
+                 " document.getElementById('kids-joke').textContent]") or ["", "", ""]
+    check(all(t.strip() for t in texts), "with a line from Rickie, a discovery and a joke",
+          str([t[:40] for t in texts]))
+    for i in range(3):
+        b.js(f"document.querySelectorAll('#kids-moves .kids-tick')[{i}].click(); 1")
+        time.sleep(0.2)
+    b.js("document.querySelector('#kids-moves details summary').click(); 1")
+    stats = b.js("[document.getElementById('kids-streak').textContent,"
+                 " document.getElementById('kids-acorns').textContent]")
+    check(stats == ["1", "3"], "three moves give a one-day run and three acorns", str(stats))
+    for i in range(3, 5):
+        b.js(f"document.querySelectorAll('#kids-moves .kids-tick')[{i}].click(); 1")
+        time.sleep(0.2)
+    check(b.js("!document.getElementById('kids-done').hidden") is True,
+          "finishing all five says so")
+    b.js("document.querySelectorAll('#kids-moves .kids-tick')[4].click(); 1")
+    check(b.js("document.getElementById('kids-acorns').textContent") == "4",
+          "and a tap can be undone")
+    stored = b.js("(()=>{const o={}; for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);"
+                  " o[k]=localStorage.getItem(k);} return o;})()") or {}
+    kids_keys = sorted(k for k in stored if k.startswith("sf_kids_"))
+    check(kids_keys == ["sf_kids_v1"], "progress is kept in this browser only, under sf_kids_*",
+          str(sorted(stored)))
+    day = json.loads(stored.get("sf_kids_v1") or "{}").get("days", {})
+    check(sum(len(v) for v in day.values()) == 4, "and holds the moves done, nothing else",
+          str(stored.get("sf_kids_v1"))[:160])
+    b.goto(base + "/kids", wait=2.5)
+    check(b.js("document.getElementById('kids-acorns').textContent") == "4",
+          "progress is still there after a reload")
+    netlog = b.js("window.__netlog") or []
+    events = b.stop_events()
+    b.call("Network.disable")
+    b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=probe["identifier"])
+
+    reqs = {e["params"]["requestId"]: e["params"]["request"] for e in events
+            if e.get("method") == "Network.requestWillBeSent"}
+    extra = {}
+    for e in events:
+        if e.get("method") == "Network.requestWillBeSentExtraInfo":
+            extra.setdefault(e["params"]["requestId"], {}).update(
+                {k.lower(): v for k, v in e["params"].get("headers", {}).items()})
+    check(bool(reqs), "the browser's own log of the page's requests was captured", str(len(reqs)))
+    check(netlog == [], "the page's code tried no fetch, XHR, beacon, WebSocket or EventSource",
+          str(netlog)[:200])
+    not_get = [(r["method"], r["url"]) for r in reqs.values() if r["method"] != "GET"]
+    check(not not_get, "Kids mode makes no POST (or any write) at all: no events, no analytics",
+          str(not_get))
+    allowed, odd = [], []
+    for r in reqs.values():
+        u = urlparse(r["url"])
+        same = (u.scheme, u.hostname, u.port) == (origin.scheme, origin.hostname, origin.port)
+        path_ok = u.path in ("/kids", "/sw.js") or u.path.startswith("/static/")
+        query_ok = u.query == "" or re.fullmatch(r"v=[0-9a-f]{16}", u.query) is not None
+        (allowed if same and path_ok and query_ok else odd).append(r["url"])
+    check(not odd, "every request is for the page or its own static files, with no identifier",
+          str(odd))
+    hdrs = [{**{k.lower(): v for k, v in r.get("headers", {}).items()}, **extra.get(rid, {})}
+            for rid, r in reqs.items()]
+    check(not [h for h in hdrs if "cookie" in h], "no request carries a cookie",
+          str([h.get("cookie") for h in hdrs if "cookie" in h])[:120])
+    check(not [h for h in hdrs if "authorization" in h],
+          "and none carries the grown-up's account token")
+    # CDP lists an empty Referer for a request sent without one.
+    check(not [h for h in hdrs if h.get("referer")], "nor the page address as a referrer",
+          str([(u, h.get("referer")) for u, h in zip([r["url"] for r in reqs.values()], hdrs)
+               if h.get("referer")])[:300])
+    print("    · Kids mode requests: " + ", ".join(sorted({urlparse(x).path for x in allowed})))
+    jar = b.call("Network.getCookies", urls=[base + "/kids", base + "/"]).get("cookies", [])
+    check(jar == [] and bool(b.js("document.cookie === ''")),
+          "and the browser holds no cookie for this site at all", str(jar)[:120])
+    check(bool(b.js("document.documentElement.scrollWidth <= window.innerWidth")),
+          "Kids mode fits the phone width")
+    typed = b.js("document.querySelectorAll('input,textarea,select,form,[contenteditable]').length")
+    check(typed == 0, "there is nothing to type into", str(typed))
+    about = b.js("document.querySelector('.kids-about').innerText") or ""
+    check("stays on this device" in about and "erased" in about and "account" in about,
+          "the About note says progress stays here and clearing data erases it", about[:160])
+
+    # The grown-up's delete button.
+    b.js("document.getElementById('kids-delete').click(); 1")
+    check(b.js("!document.getElementById('kids-delete-confirm').hidden") is True,
+          "'Delete Kids mode data' asks first")
+    b.js("document.getElementById('kids-delete-no').click(); 1")
+    check(b.js("localStorage.getItem('sf_kids_v1') !== null") is True, "'Keep it' keeps it")
+    b.js("localStorage.setItem('sf_kids_extra_probe', '1'); 1")
+    b.js("document.getElementById('kids-delete').click(); document.getElementById('kids-delete-yes').click(); 1")
+    left = b.js("(()=>{const o=[]; for(let i=0;i<localStorage.length;i++) o.push(localStorage.key(i));"
+                " return o.sort();})()") or []
+    check(not [k for k in left if k.startswith("sf_kids_")],
+          "'Yes, delete it' removes every Kids mode key on this device", str(left))
+    check("streakfit_token" in left and "sf_age_gate" in left,
+          "and nothing else: a grown-up stays signed in and sign-up stays the Kids offer", str(left))
+    st = b.js("[document.getElementById('kids-streak').textContent,"
+              " document.getElementById('kids-acorns').textContent,"
+              " document.querySelectorAll('#kids-moves .is-done').length]")
+    check(st == ["0", "0", 0], "and the page shows a fresh start", str(st))
+    b.goto(base + "/kids", wait=2.0)
+    check(b.js("document.getElementById('kids-acorns').textContent") == "0",
+          "still empty after a reload")
+
+    # Leaving Kids mode: no sign-up from here, log in stays.
+    b.js("localStorage.removeItem('streakfit_token'); 1")
+    b.js("document.getElementById('kids-leave').click(); 1")
+    time.sleep(2.5)
+    st = b.js("[location.pathname, document.getElementById('register-form').hidden,"
+              " document.getElementById('kids-offer').hidden]")
+    check(st == ["/", True, False],
+          "'Leave Kids mode' goes back, where sign-up is the Kids mode offer again", str(st))
+    b.js("showTab('login'); 1")
+    check(b.js("!document.getElementById('login-form').hidden") is True, "and log in is there")
+    b.reset_storage()
+
 
 def check_a_locked_member_is_hidden_from_the_team(b: "Browser", base: str, app) -> None:
     """Review C-1: once a member's band is child (locked), their teammates
@@ -3764,6 +3970,7 @@ def main() -> int:
         check_brain_boost_can_be_answered(browser, base, flask_app)
         check_someone_can_actually_sign_up(browser, base, flask_app)
         check_the_age_question(browser, base, flask_app)
+        check_kids_mode(browser, base, flask_app)
         check_a_locked_member_is_hidden_from_the_team(browser, base, flask_app)
         check_mission_day_label_is_the_servers(browser, base, flask_app)
         check_coming_back_after_a_while(browser, base, flask_app)

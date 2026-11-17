@@ -17,7 +17,8 @@ Additive and nullable, no default: on PostgreSQL ADD COLUMN is catalog-only
 (no rewrite, no scan) but needs ACCESS EXCLUSIVE on "user", so it fails fast
 behind a held row lock instead of queueing every request (as d4f1b6e2a9c3).
 
-Backfill: any child-band row that already exists gets the migration's time,
+Backfill: any child-band row that already exists gets the migration's time
+(in UTC, like every timestamp the app writes),
 so its window starts now rather than never. Production has none today (no
 band has ever been recorded there), so this is expected to touch no row.
 
@@ -37,8 +38,13 @@ def upgrade():
         op.execute("SET LOCAL lock_timeout = '5s'")
     with op.batch_alter_table('user', schema=None) as batch_op:
         batch_op.add_column(sa.Column('age_locked_at', sa.DateTime(), nullable=True))
+    # UTC, as the app writes it (datetime.utcnow()), whatever the session's
+    # time zone (review N-6): on PostgreSQL CURRENT_TIMESTAMP is the session's
+    # local time once cast to a naive column. SQLite's is already UTC.
+    now_utc = ("timezone('utc', now())" if op.get_bind().dialect.name == 'postgresql'
+               else "CURRENT_TIMESTAMP")
     op.execute(sa.text(
-        "UPDATE \"user\" SET age_locked_at = CURRENT_TIMESTAMP "
+        "UPDATE \"user\" SET age_locked_at = " + now_utc + " "
         "WHERE lower(trim(age_band)) = 'child' AND age_locked_at IS NULL"))
 
 

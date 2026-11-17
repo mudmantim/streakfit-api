@@ -79,7 +79,7 @@
                 <input id="reg-password" type="password" placeholder="Choose a password"
                        autocomplete="new-password" required minlength="8">
                 <p class="field-hint">At least 8 characters. No email needed — just a username.</p>
-                <!-- Neutral age question (DRAFT copy, awaiting owner approval).
+                <!-- Neutral age question (copy approved 2026-11-17, decision 8).
                      No default, every year listed, no hint of a "right" answer.
                      Only an age band is kept; the month and year are not stored. -->
                 <fieldset class="age-question" id="reg-age-question">
@@ -94,7 +94,15 @@
                 <button type="submit" class="btn-primary btn-full">Start free — takes 10 seconds</button>
                 <p id="register-error" class="error" role="alert"></p>
             </form>
-            <p id="register-unavailable" class="age-unavailable" hidden></p>
+            <!-- Route B (packet sections 13-14): an under-13 answer is offered
+                 Kids mode, never a dead end. DRAFT copy for owner review. -->
+            <div id="kids-offer" class="kids-offer" hidden>
+                <h2 class="kids-offer-title">Try Kids mode</h2>
+                <p id="kids-offer-text" class="age-unavailable"></p>
+                <a id="kids-offer-start" class="btn-primary btn-full kids-offer-start" href="/kids"
+                   onclick="openKidsMode(); return false;">Start Kids mode</a>
+                <p class="field-hint">Already have an account? Log in above.</p>
+            </div>
 
             <div class="auth-guest-divider"><span>or</span></div>
             <button class="btn-guest" onclick="handleGuestMode()">Peek at today's mission first — no signup</button>
