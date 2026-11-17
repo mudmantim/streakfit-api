@@ -245,6 +245,11 @@ def test_the_kids_page_has_nothing_a_child_could_type_into(client):
 
 def test_kids_mode_script_makes_no_network_call_and_reads_no_account():
     code = _code_only((ROOT / "static" / "kids.js").read_text(encoding="utf-8"))
+    # The one mention of the account token allowed: removing it when the
+    # Kids mode epoch can't be saved (re-review R-6). Never read or sent.
+    allowed = "localStorage.removeItem('streakfit_token')"
+    assert code.count("streakfit_token") == code.count(allowed) <= 1
+    code = code.replace(allowed, "")
     for forbidden in ("fetch(", "XMLHttpRequest", "sendBeacon", "WebSocket", "EventSource",
                       "import(", "/api/", "streakfit_token", "Notification", "PushManager",
                       "document.cookie", "indexedDB", "postMessage", "window.open",
@@ -565,7 +570,19 @@ def test_r1_a_tab_mark_counts_only_for_the_current_kids_mode_epoch():
     """Re-review R-1 (behaviour: uicheck check_kids_mode_review_fixes)."""
     js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
     fn = js[js.index("function _adultConfirmedHere()"):js.index("function _markAdultHere(")]
-    assert "=== 'e:' + _kidsEpoch()" in fn
+    assert "var epoch = _kidsEpoch();" in fn and "=== 'e:' + epoch" in fn
     kids = _code_only((ROOT / "static" / "kids.js").read_text(encoding="utf-8"))
     assert "crypto.getRandomValues(rnd)" in kids and "localStorage.setItem(EPOCH_KEY" in kids
     assert "var EPOCH_KEY = 'sf_gate_epoch'" in kids     # not sf_kids_*: survives Delete
+
+
+def test_r6_a_missing_epoch_never_validates_a_mark():
+    """Re-review R-6 (behaviour: uicheck check_kids_mode_review_fixes)."""
+    js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    fn = js[js.index("function _kidsEpoch()"):js.index("function _markAdultHere(")]
+    assert "|| null" in fn and "if (!epoch) return false;" in fn and "'0'" not in fn
+    assert "localStorage.removeItem('streakfit_token')" in fn      # epoch not saved: drop token
+    for writer in ("function _enterKidsModeOffer(", "function openKidsMode("):
+        body = js[js.index(writer):js.index("}", js.index(writer))]
+        assert "_flagDeviceUnder13()" in body
+    assert js.count("localStorage.setItem('sf_age_gate', '1')") == 1   # only in _flagDeviceUnder13

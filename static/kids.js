@@ -276,11 +276,20 @@
     // Re-review R-1: a fresh random value every time Kids mode opens. Any
     // grown-up's tab mark made before it (copied by window.open, duplicated
     // or restored) stops counting. Stays on this device; never sent.
+    // Re-review R-6: if the value can't be saved, the account token stored
+    // for a grown-up is dropped instead (it is removed, never read), so an
+    // old mark can't open it.
+    var epochSaved = false;
     try {
         var rnd = new Uint32Array(2);
         crypto.getRandomValues(rnd);
-        localStorage.setItem(EPOCH_KEY, rnd[0].toString(36) + rnd[1].toString(36));
+        var epoch = rnd[0].toString(36) + rnd[1].toString(36);
+        localStorage.setItem(EPOCH_KEY, epoch);
+        epochSaved = localStorage.getItem(EPOCH_KEY) === epoch;
     } catch (e) {}
+    if (!epochSaved) {
+        try { localStorage.removeItem('streakfit_token'); } catch (e) {}
+    }
 
     var moves = null;
     if (!content || !content.exercises) {

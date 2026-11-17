@@ -2195,6 +2195,56 @@ def check_kids_mode_review_fixes(b: "Browser", base: str, app) -> None:
     st = b.js(view + ".concat([document.getElementById('kids-offer').hidden])")
     check(st == [False, True, True, None, True],
           "a reload of that tab opens on Log In with the note, not the Kids mode offer", str(st))
+
+    # Re-review R-6: a missing epoch must not count. A confirmed grown-up's
+    # tab; only sf_gate_epoch is deleted; the reload must not open the account.
+    log_in_here()
+    check(bool(b.js("!document.getElementById('dashboard-view').hidden"
+                    " && !!localStorage.getItem('sf_gate_epoch')")),
+          "(a grown-up is in, and the device has an epoch)")
+    b.js("localStorage.removeItem('sf_gate_epoch'); 1")
+    b.call("Network.enable")
+    b.start_events()
+    b.goto(base + "/", wait=3.0)
+    sent = _requests(b.stop_events())
+    b.call("Network.disable")
+    st = b.js(view)
+    check(st == [False, True, True, None],
+          "with only the epoch deleted, a reload shows Log In, not the dashboard", str(st))
+    check(not [r for r in sent if r["auth"]] and not [r for r in sent if "/api/" in r["url"]],
+          "and sends no token and no account call",
+          str([(r["method"], r["url"]) for r in sent if r["auth"] or "/api/" in r["url"]]))
+    log_in_here()
+    check(bool(b.js("!document.getElementById('dashboard-view').hidden"
+                    " && !!localStorage.getItem('sf_gate_epoch')")),
+          "logging in again writes a fresh epoch and opens the account")
+    b.goto(base + "/", wait=3.0)
+    check(b.js("!document.getElementById('dashboard-view').hidden") is True,
+          "which then survives a reload of that tab")
+
+    # R-6, the reviewer's case: a mark made while the device had no epoch at
+    # all (logged in before it was flagged), then the device flagged with the
+    # epoch missing. Under the old rule both read as '0' and matched.
+    b.reset_storage()
+    b.js("try{sessionStorage.clear()}catch(e){} 1")
+    b.goto(base + "/", wait=2.0)
+    log_in_here()
+    check(bool(b.js("!document.getElementById('dashboard-view').hidden"
+                    " && localStorage.getItem('sf_gate_epoch') === null"
+                    " && sessionStorage.getItem('sf_adult_here') !== null")),
+          "(a grown-up logs in on an unflagged device: a mark, no epoch)")
+    b.js("localStorage.setItem('sf_age_gate','1'); 1")       # flagged, epoch missing
+    b.call("Network.enable")
+    b.start_events()
+    b.goto(base + "/", wait=3.0)
+    sent = _requests(b.stop_events())
+    b.call("Network.disable")
+    st = b.js(view)
+    check(st == [False, True, True, None],
+          "flagged with no epoch, that old mark does not open the account", str(st))
+    check(not [r for r in sent if r["auth"]] and not [r for r in sent if "/api/" in r["url"]],
+          "and nothing is sent with the token",
+          str([(r["method"], r["url"]) for r in sent if r["auth"] or "/api/" in r["url"]]))
     b.reset_storage()
     b.js("try{sessionStorage.clear()}catch(e){} 1")
 

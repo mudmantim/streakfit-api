@@ -8224,15 +8224,24 @@ function _isUnder13(birth) {
     return local < 13 || utc < 13;
 }
 
-function _enterKidsModeOffer(message) {
+// Re-review R-6: wherever this device is flagged, a fresh Kids mode epoch is
+// written with it (see KIDS_EPOCH_KEY), so no grown-up's older tab mark can
+// count. If the epoch can't be saved, the stored account token is dropped
+// instead: fail closed.
+function _flagDeviceUnder13() {
     try { localStorage.setItem('sf_age_gate', '1'); } catch (e) {}
+    _newKidsEpoch();
+}
+
+function _enterKidsModeOffer(message) {
+    _flagDeviceUnder13();
     var form = document.getElementById('register-form');
     if (form) form.reset();
     _showKidsModeOffer(message);
 }
 
 function openKidsMode() {
-    try { localStorage.setItem('sf_age_gate', '1'); } catch (e) {}
+    _flagDeviceUnder13();
     window.location.assign(KIDS_MODE_URL);
 }
 
@@ -8367,15 +8376,37 @@ var ADULT_HERE_KEY = 'sf_adult_here';       // sessionStorage: this tab only
 var KIDS_EPOCH_KEY = 'sf_gate_epoch';      // localStorage: this device
 var LOGIN_NOTE_KEY = 'sf_login_note';      // localStorage: R-4, this device
 
+// The current epoch, or null when it is missing or unreadable. Re-review
+// R-6: a missing epoch never matches anything (fail closed); it used to read
+// as '0', which an old mark made before any epoch existed would match.
 function _kidsEpoch() {
-    try { return localStorage.getItem(KIDS_EPOCH_KEY) || '0'; } catch (e) { return '0'; }
+    try { return localStorage.getItem(KIDS_EPOCH_KEY) || null; } catch (e) { return null; }
+}
+// Write a fresh random epoch; true when it was saved. On failure the stored
+// token is dropped, so nothing can be opened from it without a password.
+function _newKidsEpoch() {
+    try {
+        var rnd = new Uint32Array(2);
+        crypto.getRandomValues(rnd);
+        var value = rnd[0].toString(36) + rnd[1].toString(36);
+        localStorage.setItem(KIDS_EPOCH_KEY, value);
+        if (localStorage.getItem(KIDS_EPOCH_KEY) === value) return true;
+    } catch (e) {}
+    try { localStorage.removeItem('streakfit_token'); } catch (e) {}
+    return false;
 }
 function _adultConfirmedHere() {
-    try { return sessionStorage.getItem(ADULT_HERE_KEY) === 'e:' + _kidsEpoch(); } catch (e) { return false; }
+    var epoch = _kidsEpoch();
+    if (!epoch) return false;
+    try { return sessionStorage.getItem(ADULT_HERE_KEY) === 'e:' + epoch; } catch (e) { return false; }
 }
 function _markAdultHere(on) {
     try {
         if (on) {
+            // A flagged device with no epoch yet (flagged before epochs
+            // existed, or the value was cleared) gets one now, so this
+            // log in counts; if it can't be saved the mark never counts.
+            if (!_kidsEpoch() && _ageGated()) _newKidsEpoch();
             sessionStorage.setItem(ADULT_HERE_KEY, 'e:' + _kidsEpoch());
             localStorage.removeItem(LOGIN_NOTE_KEY);
         } else {
