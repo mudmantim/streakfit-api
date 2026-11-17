@@ -923,10 +923,18 @@ def can(user, capability, record=False):
         # Not asked yet. Treated as a child, deliberately.
         allowed, reason = False, "age not established"
     elif band == AGE_TEEN:
-        # Teen defaults are an OWNER DECISION and are not encoded here. Until
-        # one is taken, a teen is treated as a child for capabilities that
-        # reach outside the app, which is the safe direction to be wrong in.
-        allowed, reason = False, "teen policy not set"
+        # Teen defaults are an OWNER DECISION and are not encoded here. They
+        # are read from STREAKFIT_TEEN_CAPABILITIES (see _teen_capabilities);
+        # until the owner sets it, a teen is treated as a child for
+        # capabilities that reach outside the app, which is the safe
+        # direction to be wrong in.
+        teen_caps = _teen_capabilities()
+        if teen_caps is None:
+            allowed, reason = False, "teen policy not set"
+        elif capability in teen_caps:
+            allowed, reason = True, "teen default"
+        else:
+            allowed, reason = False, "not enabled for teens"
     else:
         blocked = _hard_block_reason(capability)
         if blocked is not None:
@@ -941,6 +949,205 @@ def can(user, capability, record=False):
             subject_user_id=user.id, capability=capability,
             decision="allow" if allowed else "deny", reason=reason[:80]))
     return allowed, reason
+
+
+def _teen_capabilities():
+    """The capabilities a 13-17 account holds, or None when nobody has decided.
+
+    OWNER DECISION, deliberately not a code default: STREAKFIT_TEEN_CAPABILITIES
+    is a comma-separated list of capability names ("teams,team_chat").
+    Unset (or blank) means "teen policy not set" and every capability is
+    denied, exactly as before this variable existed. "none" is an explicit
+    decision to allow nothing. Unknown names are ignored with a log line,
+    never treated as "allow everything".
+    """
+    raw = (os.environ.get('STREAKFIT_TEEN_CAPABILITIES') or '').strip()
+    if not raw:
+        return None
+    if raw.lower() == 'none':
+        return frozenset()
+    caps = set()
+    for name in raw.split(','):
+        name = name.strip().lower()
+        if not name:
+            continue
+        if name in CAPABILITIES:
+            caps.add(name)
+        else:
+            app.logger.warning('STREAKFIT_TEEN_CAPABILITIES: unknown capability %r ignored', name)
+    return frozenset(caps)
+
+
+# ── The age policy: switched on, and the screen that feeds it ──────────────
+#
+# Until 2026-11-16 `can()` was called by no route and nothing set `age_band`,
+# so an under-13 could use team chat, team photos and Ask Rickie with no
+# consent. Wiring `can()` in alone would have locked every existing account
+# out (NULL age is treated as a child), so the screen that sets the band
+# ships in the same change.
+#
+# STREAKFIT_AGE_POLICY: anything except "off" enforces (fail closed: a typo
+# enforces). "off" is the rollback switch and restores the pre-2026-11-16
+# behaviour on every route: no capability check, no lock, no age field
+# required at sign-up. Bands already stored are harmless when it is off.
+AGE_POLICY_ENV = 'STREAKFIT_AGE_POLICY'
+
+# Route A (decision packet STREAKFIT_CHILD_SAFETY_DECISIONS.md, DRAFT until
+# the owner picks a route): accounts are 13+. All user-facing wording here is
+# DRAFT copy awaiting owner approval.
+AGE_SCREEN_MESSAGES = {
+    'age_required': "Please tell us the month and year you were born to continue.",
+    'age_invalid': "Please choose the month and year you were born.",
+    'not_eligible': ("Sorry, you can't create a StreakFit account. You can "
+                     "still try today's mission without an account."),
+    'capability_age_required': ("Please answer the birthday question first. "
+                                "It only takes a moment."),
+    'capability_denied': "This part of StreakFit isn't available on your account.",
+    'account_locked': ("StreakFit accounts are for people aged 13 and over, so "
+                       "this account can't be used. You can download your data "
+                       "or delete the account."),
+    'age_already_set': "Your answer has already been saved.",
+}
+
+
+def _age_policy_enforced():
+    return (os.environ.get(AGE_POLICY_ENV) or 'enforce').strip().lower() != 'off'
+
+
+def _parse_birth_month_year(data):
+    """(month, year) from a JSON body, or None when absent or malformed.
+
+    Ints only (bools refused). The year must be plausible: not in the future
+    and not more than 120 years ago. Neither value is ever stored or logged;
+    only the band computed from them is kept.
+    """
+    if not isinstance(data, dict):
+        return None
+    month, year = data.get('birth_month'), data.get('birth_year')
+    if (isinstance(month, bool) or isinstance(year, bool)
+            or not isinstance(month, int) or not isinstance(year, int)):
+        return None
+    today = datetime.utcnow().date()
+    if not 1 <= month <= 12 or not today.year - 120 <= year <= today.year:
+        return None
+    if year == today.year and month > today.month:
+        return None
+    return month, year
+
+
+def _age_band_from_birth(month, year, today=None):
+    """The band for someone born in (month, year), resolved conservatively.
+
+    Only the month is known, so during the birth month we assume the
+    birthday has NOT happened yet. That can only make someone look younger,
+    never older: a person turning 13 this month is treated as 12 until next
+    month. It is the safe direction for a COPPA threshold.
+    """
+    today = today or datetime.utcnow().date()
+    age = today.year - year - (1 if today.month <= month else 0)
+    if age >= 18:
+        return AGE_ADULT
+    if age >= 13:
+        return AGE_TEEN
+    return AGE_CHILD
+
+
+def _capability_denied_response(capability, reason, user):
+    age_required = _age_band(user) is None
+    key = 'capability_age_required' if age_required else 'capability_denied'
+    return jsonify({
+        "error": "capability_denied",
+        "capability": capability,
+        "age_required": age_required,
+        "message": AGE_SCREEN_MESSAGES[key],
+    }), 403
+
+
+def requires_capability(*capabilities):
+    """Gate a route on `can()`. Goes directly BELOW @jwt_required().
+
+    Runs before the view body, so a denied request reads nothing, writes
+    nothing and calls no provider. `record=False` on purpose: a
+    PermissionAudit row is an account-deletion blocker
+    (permission_audit_subject), and a gate must never make an account
+    undeletable. With the policy off the view runs exactly as before.
+
+    The capabilities are stamped on the view (`_streakfit_capabilities`) so the
+    URL-map test can prove every route is either gated or deliberately exempt.
+    """
+    if not capabilities or any(c not in CAPABILITIES for c in capabilities):
+        raise ValueError(f"unknown capability in {capabilities!r}")
+
+    def decorate(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            if _age_policy_enforced():
+                user = db.session.get(User, int(get_jwt_identity()))
+                if user is not None:
+                    for capability in capabilities:
+                        allowed, reason = can(user, capability, record=False)
+                        if not allowed:
+                            return _capability_denied_response(capability, reason, user)
+            return view(*args, **kwargs)
+        wrapper._streakfit_capabilities = tuple(capabilities)
+        return wrapper
+    return decorate
+
+
+# What a LOCKED account (age band child, under Route A) may still reach:
+# seeing its own state, taking its data, deleting itself, and the rights and
+# safety routes. Everything else that needs a login answers 403
+# account_locked. An endpoint added later is locked by default.
+_CHILD_LOCK_ALLOWED_ENDPOINTS = frozenset({
+    'get_me', 'delete_my_account', 'export_my_data', 'set_my_age',
+    'forget_coach_memory', 'leave_team', 'delete_team_photo',
+    'list_blocks', 'create_block', 'delete_block', 'create_report',
+    'list_my_appeals', 'create_appeal', 'list_my_moderation_decisions',
+})
+
+
+def _child_band_ids(user_ids):
+    """The subset of `user_ids` whose recorded band is child (policy on only)."""
+    ids = {u for u in user_ids if u is not None}
+    if not ids or not _age_policy_enforced():
+        return set()
+    return set(db.session.execute(
+        db.select(User.id).where(User.id.in_(ids), User.age_band == AGE_CHILD)
+    ).scalars())
+
+
+@app.before_request
+def _enforce_child_account_lock():
+    """Route A: an account whose recorded band is child can't be used.
+
+    Only /api/ requests that carry a valid token for a child-band account are
+    affected, and only while the age policy is enforced. Pages, sign-in and
+    the rights routes in _CHILD_LOCK_ALLOWED_ENDPOINTS stay reachable, so the
+    person can see why, take their data and delete the account. Nothing is
+    deleted or changed here: the lock is a read-time refusal and is undone by
+    STREAKFIT_AGE_POLICY=off.
+    """
+    if not _age_policy_enforced() or not request.path.startswith('/api/'):
+        return None
+    if request.endpoint in _CHILD_LOCK_ALLOWED_ENDPOINTS or request.endpoint in ('login', 'register'):
+        return None
+    if request.routing_exception is not None:
+        return None
+    try:
+        verify_jwt_in_request(optional=True)
+        identity = get_jwt_identity()
+    except Exception:
+        return None      # the view's own @jwt_required answers a bad token
+    if not identity:
+        return None
+    try:
+        user = db.session.get(User, int(identity))
+    except (TypeError, ValueError):
+        return None
+    if user is None or _age_band(user) != AGE_CHILD:
+        return None
+    return jsonify({"error": "account_locked",
+                    "message": AGE_SCREEN_MESSAGES['account_locked']}), 403
 
 
 def _ratelimit_backend_check():
@@ -2217,10 +2424,10 @@ class User(db.Model):
     # needs one — every rule below is expressible from a band.
     #
     # NULL means "not asked yet", which is not the same as adult and must
-    # never be treated as one. Nothing sets this column yet: there is no age
-    # screen, because what counts as a compliant neutral screen is an open
-    # legal question (see docs/child-safety/). The column exists so the
-    # permission layer has something real to read.
+    # never be treated as one. Set ONLY from the neutral age question, at
+    # sign-up (register) or once for an older account (POST /api/me/age); the
+    # month and year answered are never stored. No migration: the column has
+    # existed since 08681a9bd9f9. See the age-policy block near `can()`.
     age_band = db.Column(db.String(8), nullable=True)
     challenges = db.relationship('Challenge', backref='owner', lazy=True)
 
@@ -5329,6 +5536,27 @@ def register():
         # into a slow-request DoS. 128 is far beyond any real passphrase.
         return jsonify({"error": "Password can be at most 128 characters."}), 400
 
+    # The neutral age question (Route A, 2026-11-16). Asked before anything
+    # touches the database, so an under-13 answer creates no row and leaves
+    # nothing behind: not the answer, not the username, not a log line.
+    # Only the band is ever stored; the month and year are dropped here.
+    age_band = None
+    if _age_policy_enforced():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or ('birth_month' not in body and 'birth_year' not in body):
+            # An older cached page that has never shown the question.
+            return jsonify({"error": "age_required",
+                            "message": AGE_SCREEN_MESSAGES['age_required'],
+                            "refresh_required": True}), 400
+        birth = _parse_birth_month_year(body)
+        if birth is None:
+            return jsonify({"error": "age_invalid",
+                            "message": AGE_SCREEN_MESSAGES['age_invalid']}), 400
+        age_band = _age_band_from_birth(*birth)
+        if age_band == AGE_CHILD:
+            return jsonify({"error": "not_eligible",
+                            "message": AGE_SCREEN_MESSAGES['not_eligible']}), 403
+
     # D-R5-3: the QA prefix, and anything that folds to it, is reserved --
     # answered exactly like a taken name. The tooling may use the exact
     # prefix, and nothing that merely looks like it.
@@ -5342,7 +5570,7 @@ def register():
         return jsonify({"error": "That username is taken — try another."}), 400
 
     hashed_pw = generate_password_hash(password, method='pbkdf2:sha256')
-    new_user = User(username=username, password_hash=hashed_pw)
+    new_user = User(username=username, password_hash=hashed_pw, age_band=age_band)
     db.session.add(new_user)
     try:
         db.session.commit()
@@ -5457,8 +5685,63 @@ def get_me():
         "level_title": level_info['level_title'],
         "xp_into_level": level_info['xp_into_level'],
         "xp_required": level_info['xp_required'],
-        "xp_to_next_level": level_info['xp_to_next']
+        "xp_to_next_level": level_info['xp_to_next'],
+        **_age_state_for(user),
     }), 200
+
+
+def _age_state_for(user):
+    """What the client needs to show the age screen or the locked screen.
+
+    With the policy off this says nothing is required and nothing is locked,
+    and every capability reads as available, which is the old behaviour.
+    """
+    enforced = _age_policy_enforced()
+    band = _age_band(user)
+    return {
+        "age_band": band,
+        "age_required": enforced and band is None,
+        "account_locked": enforced and band == AGE_CHILD,
+        "capabilities": {cap: (can(user, cap, record=False)[0] if enforced else True)
+                         for cap in CAPABILITIES},
+    }
+
+
+@app.route('/api/me/age', methods=['POST'])
+@jwt_required()
+@limiter.limit("10 per hour", key_func=user_or_ip_key)
+def set_my_age():
+    """The same neutral question, for an account created before it existed.
+
+    Answerable ONCE. A second answer is refused (409) whatever it says, so the
+    question can't be retried until it gives the "right" result; changing a
+    recorded band is an operator process, not a self-service one. Only the
+    band is stored. An under-13 answer records the child band, which locks
+    the account (see _enforce_child_account_lock) without deleting anything.
+    """
+    user = db.session.get(User, int(get_jwt_identity()))
+    if user is None:
+        return jsonify({"error": "User not found"}), 404
+    if _age_band(user) is not None:
+        return jsonify({"error": "age_already_set",
+                        "message": AGE_SCREEN_MESSAGES['age_already_set']}), 409
+    birth = _parse_birth_month_year(request.get_json(silent=True))
+    if birth is None:
+        return jsonify({"error": "age_invalid",
+                        "message": AGE_SCREEN_MESSAGES['age_invalid']}), 400
+    band = _age_band_from_birth(*birth)
+    # Compare-and-set, so two tabs answering at once can't overwrite each other.
+    updated = db.session.execute(
+        db.update(User).where(User.id == user.id, User.age_band.is_(None))
+        .values(age_band=band)).rowcount
+    db.session.commit()
+    if not updated:
+        return jsonify({"error": "age_already_set",
+                        "message": AGE_SCREEN_MESSAGES['age_already_set']}), 409
+    db.session.refresh(user)
+    app.logger.info("event=age_band_recorded user_id=%s", user.id)
+    return jsonify(_age_state_for(user)), 200
+
 
 @app.route('/api/me', methods=['PATCH'])
 @jwt_required()
@@ -5835,6 +6118,8 @@ def export_my_data():
             "xp_total": user.xp_total,
             "acorns_earned": user.acorns_total,
             "acorns_spent": user.acorns_spent,
+            # Only the band is held; the month and year answered are never stored.
+            "age_band": user.age_band,
         },
         # What is kept, and for how long. An export that lists rows without
         # saying when they go is only half an answer, and the half it leaves
@@ -8437,6 +8722,7 @@ def _user_team_count_cap(user):
 
 @app.route('/api/teams', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 @limiter.limit("10 per minute", key_func=user_or_ip_key)
 def create_team():
     data = request.get_json()
@@ -8479,6 +8765,7 @@ def create_team():
 
 @app.route('/api/teams', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 def list_teams():
     user_id = int(get_jwt_identity())
 
@@ -8572,6 +8859,7 @@ def list_teams():
 
 @app.route('/api/teams/lookup/<code>', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 # Measured unprotected at 321 probes/second. A 6-character code is a 2.2-billion
 # space, but an unlimited oracle that returns a team's NAME on a hit turns that
 # into slow family discovery -- exactly what "strengthens existing
@@ -8649,6 +8937,7 @@ def lookup_team_by_code(code):
 
 @app.route('/api/teams/<int:team_id>', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 def get_team(team_id):
     user_id = int(get_jwt_identity())
 
@@ -8753,6 +9042,7 @@ def get_team(team_id):
 
 @app.route('/api/teams/<int:team_id>/join', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 @limiter.limit("10 per minute", key_func=user_or_ip_key)
 def join_team(team_id):
     data = request.get_json()
@@ -8980,6 +9270,7 @@ def leave_team(team_id):
 
 @app.route('/api/teams/<int:team_id>/members/<int:member_user_id>', methods=['DELETE'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 def remove_team_member(team_id, member_user_id):
     """Team System Baseline Section 4's first of exactly two creator safety
     powers (the second is rotate_team_invite below) -- the narrow, safety-
@@ -9024,6 +9315,7 @@ def remove_team_member(team_id, member_user_id):
 
 @app.route('/api/teams/<int:team_id>/owner', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 @limiter.limit("10 per minute", key_func=user_or_ip_key)
 def transfer_team_ownership(team_id):
     """The creator hands the team to another current member.
@@ -9070,6 +9362,7 @@ def transfer_team_ownership(team_id):
 
 @app.route('/api/teams/<int:team_id>/rotate-invite', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 def rotate_team_invite(team_id):
     user_id = int(get_jwt_identity())
 
@@ -9104,6 +9397,7 @@ def rotate_team_invite(team_id):
 
 @app.route('/api/teams/<int:team_id>/campfire', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 def get_team_campfire(team_id):
     user_id = int(get_jwt_identity())
 
@@ -9240,6 +9534,7 @@ def photo_caption_scrub_command(execute):
 
 @app.route('/api/teams/<int:team_id>/moments', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 def get_team_moments(team_id):
     user_id = int(get_jwt_identity())
 
@@ -9593,6 +9888,7 @@ def _serialize_team_message(m, usernames=None, photos=None, challenges=None, vie
 
 @app.route('/api/teams/<int:team_id>/messages', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS, CAP_TEAM_CHAT)
 def get_team_messages(team_id):
     user_id = int(get_jwt_identity())
 
@@ -9636,6 +9932,10 @@ def get_team_messages(team_id):
     # the message and hiding only the attachment left the reported words on
     # screen, which is not a takedown.
     blocked = _blocked_ids_for(user_id)
+    # Route A: a member whose recorded band is child is locked out, and what
+    # they posted is withheld from everyone else too (not deleted: deletion
+    # is an owner/legal step, see the decision packet).
+    blocked = set(blocked) | _child_band_ids({m.sender_user_id for m in messages})
     if blocked:
         messages = [m for m in messages if m.sender_user_id not in blocked]
 
@@ -9703,6 +10003,7 @@ def get_team_messages(team_id):
 
 @app.route('/api/teams/<int:team_id>/messages', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS, CAP_TEAM_CHAT)
 @limiter.limit("30 per minute", key_func=user_or_ip_key)
 def post_team_message(team_id):
     user_id = int(get_jwt_identity())
@@ -9758,6 +10059,7 @@ def list_challenge_presets():
 
 @app.route('/api/teams/<int:team_id>/challenges', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 @limiter.limit("20 per hour", key_func=user_or_ip_key)
 @limiter.limit("6 per minute", key_func=user_or_ip_key)
 def create_team_challenge(team_id):
@@ -9868,6 +10170,7 @@ def create_team_challenge(team_id):
 
 @app.route('/api/teams/<int:team_id>/challenges/<string:public_id>/complete', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS)
 @limiter.limit("30 per hour", key_func=user_or_ip_key)
 def complete_team_challenge(team_id, public_id):
     """Doing the thing. Awards through the same economy as everything else.
@@ -10057,6 +10360,7 @@ def unlock_photo_filter(filter_key):
 
 @app.route('/api/teams/<int:team_id>/photos', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_TEAMS, CAP_TEAM_PHOTOS)
 @limiter.limit("40 per hour", key_func=user_or_ip_key)
 @limiter.limit("8 per minute", key_func=user_or_ip_key)
 def upload_team_photo(team_id):
@@ -10178,6 +10482,7 @@ def upload_team_photo(team_id):
 
 @app.route('/api/teams/<int:team_id>/photos/<string:public_id>', methods=['GET'])
 @jwt_required()
+@requires_capability(CAP_TEAMS, CAP_TEAM_PHOTOS)
 @limiter.limit("240 per minute", key_func=user_or_ip_key)
 def get_team_photo(team_id, public_id):
     """Serve the bytes. Membership is checked on every single read.
@@ -10217,6 +10522,8 @@ def get_team_photo(team_id, public_id):
     if _is_content_restricted('photo', photo.public_id):
         return jsonify({"error": "not_found"}), 404
     if photo.sender_user_id in _blocked_ids_for(user_id):
+        return jsonify({"error": "not_found"}), 404
+    if _child_band_ids({photo.sender_user_id}):
         return jsonify({"error": "not_found"}), 404
     if photo.expires_at and photo.expires_at <= datetime.utcnow():
         return jsonify({"error": "expired"}), 410
@@ -15572,6 +15879,7 @@ def _coach_reached_provider(response):
 # with incr() after the response, both through the gate.
 @app.route('/api/coach', methods=['POST'])
 @jwt_required()
+@requires_capability(CAP_ASK_RICKIE)
 @limiter.limit("10 per day", key_func=user_or_ip_key, deduct_when=_coach_reached_provider)
 @limiter.limit("3 per minute", key_func=user_or_ip_key)
 def coach():

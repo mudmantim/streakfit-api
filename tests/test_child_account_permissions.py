@@ -1,9 +1,10 @@
 """Default deny, and the things that must never be able to override it.
 
-These are the foundations, not the features. No route consults `can()` yet,
-no age screen exists, and nothing writes a GuardianLink — deliberately, because
-what counts as a compliant neutral age screen and what a guardian may see are
-open questions (docs/child-safety/architecture.md).
+These are the foundations. Since 2026-11-16 (proposal branch) the social and
+AI routes consult `can()` and a neutral age question sets the band; those
+route-level tests live in tests/test_age_policy_routes.py. Nothing writes a
+GuardianLink -- what a guardian may see is still an open question
+(docs/child-safety/architecture.md).
 
 What IS decided, and is therefore tested: absence of consent is denial, an
 unestablished age is treated as a child, money buys allowances and never age,

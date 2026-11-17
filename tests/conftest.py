@@ -25,6 +25,13 @@ time.tzset()
 os.environ.setdefault('SECRET_KEY', 'test-secret-key-not-for-production')
 os.environ.setdefault('JWT_SECRET_KEY', 'test-jwt-secret-key-not-for-production')
 
+# The age policy (app.py STREAKFIT_AGE_POLICY) is OFF for the suite by
+# default, so the existing tests keep proving that "off" -- the rollback
+# switch -- behaves exactly as the code did before the age screen. The tests
+# of the policy itself (tests/test_age_policy_routes.py) switch it on per
+# test. Run the whole suite with STREAKFIT_AGE_POLICY=enforce to see it on.
+os.environ.setdefault('STREAKFIT_AGE_POLICY', 'off')
+
 _db_fd, _db_path = tempfile.mkstemp(suffix='.db')
 os.environ['DATABASE_URL'] = f'sqlite:///{_db_path}'
 
