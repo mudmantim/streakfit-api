@@ -4,17 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>StreakFit privacy (draft)</title>
+<title>StreakFit privacy policy</title>
 <!--
-  DRAFT FOR OWNER REVIEW (2026-11-13). Not legal text and not yet the
-  published policy. NOT PUBLISHED (owner decision #5, 2026-11-14): /privacy
-  answers 404 and no page links here unless PRIVACY_PAGE_PUBLISHED is on
-  (env STREAKFIT_PRIVACY_PAGE_PUBLISHED=1), which only the owner turns on
-  once he has approved this text. Drafted from docs/operations/privacy-retention.md, the
-  data export (GET /api/me/data) and the 2026-11-10 PRIVACY_POLICY_DRAFT.md /
-  DATA_INVENTORY.txt. Every "Owner to confirm" marker is a fact or decision
-  the code cannot supply. Numbers written as placeholders come from app.py
-  constants at request time, so the page cannot drift from the code.
+  PUBLISHED POLICY (owner decision of 2026-12-18, "write it"). Served at
+  /privacy by default and linked from sign-up and Settings;
+  STREAKFIT_PRIVACY_PAGE_PUBLISHED=0 turns it off (404, no links). Written
+  from the code on branch privacy-age-coach-2026-12-18 (app.py), the data
+  export (GET /api/me/data) and docs/operations/privacy-retention.md. Day counts
+  written as template fields come from app.py constants at request time, so
+  the page cannot drift from the code. Items marked TIM CHECK are facts the
+  code cannot supply. Not legal advice: see REVIEW_NOTES.md.
 -->
 <style>
 :root { --bg:#fffaf3; --fg:#2b2118; --muted:#6b5b4b; --line:#e8dccb; --accent:#c2410c; --warn-bg:#fff1d6; --warn-fg:#7a4a00; }
@@ -37,36 +36,38 @@ ul { padding-left: 1.2rem; }
 <body>
 <main>
 <h1>How StreakFit handles your data</h1>
-<p class="draft" id="privacy-draft-banner">DRAFT — pending owner and legal review. This is not yet StreakFit's published privacy policy.</p>
+<p class="muted">StreakFit is run by Tim Hill / Mudman's Mad Lab ("we"). This page says what StreakFit collects, why, how long it is kept, and who else sees it.</p>
 
 <h2>The short version</h2>
 <ul>
-  <li>You sign up with a <strong>username and password only</strong>. We don't ask for your email, real name, phone number, date of birth or location.</li>
+  <li>You sign up with a <strong>username and password</strong>, and answer one question: the month and year you were born. We keep only the age group that answer puts you in (under 13, 13 to 17, or 18 and over), never the month or year. We don't ask for your email, real name, phone number or location.</li>
+  <li><strong>Under 13?</strong> We don't create an account. Instead you can use <strong>Kids mode</strong>, which keeps your progress only on your own device and sends us nothing (see <a href="#children">Children</a>).</li>
   <li>We store what you do in the app: your daily exercises, streaks and levels, and anything you choose to write or share.</li>
-  <li><strong>Ask Rickie</strong> messages are sent to our AI provider, Anthropic, so Rickie can answer.</li>
-  <li>No ads. We don't sell or rent your data, and we use no advertising or analytics trackers.</li>
+  <li><strong>Ask Rickie</strong> messages are sent to our AI provider, Anthropic, so Rickie can answer. Ask Rickie is for people 18 and over.</li>
+  <li>No ads. We don't sell or rent your data, and we use no advertising or third-party analytics trackers.</li>
   <li>You can download your data, clear your Rickie conversations and delete your account from <strong>Settings</strong>.</li>
 </ul>
 
 <h2>What we store</h2>
 <ul>
-  <li><strong>Account:</strong> your username, your password stored only as a one-way hash, an optional display name and your settings.</li>
+  <li><strong>Account:</strong> your username, your password stored only as a one-way hash, an optional display name, your settings, and your age group (not your birth month or year).</li>
   <li><strong>Activity:</strong> which daily exercises you completed and when, your effort choices, missions, Brain Boost answers and any personal challenges you create.</li>
   <li><strong>Ask Rickie:</strong> the text of your messages and Rickie's replies, plus a few preference tags picked from a fixed list (never your own words).</li>
   <li><strong>Teams:</strong> teams you create or join, messages you post, photos you share and their captions, and challenges.</li>
   <li><strong>Safety tools:</strong> people you block, reports you file and appeals you make.</li>
+  <li><strong>App usage counts:</strong> we count events such as "a mission was completed" by name and time only. These counts are not linked to your account.</li>
 </ul>
 <p>Before a team photo is stored, our server strips hidden metadata, including GPS location. Pictures you make outside a team stay on your device and are not uploaded.</p>
 
 <h2>How long we keep it</h2>
 <ul>
-  <li><strong>Rickie conversations:</strong> deleted automatically <span id="privacy-coach-days">$coach_days</span> days after they were written. Rickie sees at most your last $coach_turns messages and replies. You can clear them sooner with Settings → Forget our conversations.</li>
+  <li><strong>Rickie conversations:</strong> deleted automatically <span id="privacy-coach-days">$coach_days</span> days after they were written. Rickie sees at most your last $coach_turns messages and replies. You can clear them sooner with Settings → Forget our conversations. A few kinds of message get a fixed reply from StreakFit itself instead of the AI (for example, if a message mentions self-harm, Rickie points to emergency help straight away); those messages are not stored and not sent to Anthropic.</li>
   <li><strong>Team photos:</strong> shown for <span id="privacy-photo-days">$photo_days</span> days after they are shared. After that, the picture and its caption are scheduled for erasure. A legal hold on the photo, its message, the person who sent it or the team keeps the photo until the hold is lifted. A report that is still being reviewed does not keep it. You, or the team's creator, can delete a photo sooner.</li>
   <li><strong>Team messages:</strong> kept in the team with no time limit. They are not deleted after any set time. They are deleted if the team itself is deleted.</li>
   <li><strong>Team history</strong> (who joined or left, challenges, "a photo was shared"): kept in the team with no time limit. It is not deleted after any set time.</li>
   <li><strong>Reported content:</strong> text is deleted $evidence_text_days days after the report is closed. Reported photos are kept encrypted and deleted $evidence_photo_days days after capture. A legal hold can pause deletion. The basic record that a report existed, and what was decided, is kept.</li>
   <li><strong>Everything else in your account:</strong> kept while the account exists, and deleted with it.</li>
-  <li><strong>Backups:</strong> deleting removes data from the live database immediately. Copies inside routine encrypted backups last until those backups are deleted. <span class="todo">Owner to confirm: the backup and provider point-in-time windows.</span></li>
+  <li><strong>Backups:</strong> deleting removes data from the live database immediately. Copies inside routine encrypted backups last until those backups are deleted. <!-- TIM CHECK: the database provider's backup and point-in-time-restore window (not in the code). --></li>
 </ul>
 
 <h2>Deleting your account</h2>
@@ -81,19 +82,32 @@ ul { padding-left: 1.2rem; }
 
 <h2>Who we share it with</h2>
 <ul>
-  <li><strong>Anthropic</strong> receives your Ask Rickie message, up to $coach_turns earlier messages and replies, your display name if it reads like a name, and your streak and level numbers, to write Rickie's reply. <span class="todo">Owner to confirm: Anthropic's retention and training terms for this account.</span></li>
+  <li><strong>Anthropic</strong> (our AI provider) receives your Ask Rickie message, up to $coach_turns of your earlier messages and Rickie's replies, your display name if it reads like a name, your streak, mission and level numbers, the preference tags described above, and the day's tip if you asked about it, so it can write Rickie's reply. Anthropic handles this under its own commercial terms. <!-- TIM CHECK: confirm in the Anthropic console which terms apply to this API account (commercial terms; API inputs not used for training by default; how long Anthropic keeps API inputs and outputs) before adding any number of days here. --></li>
   <li><strong>Open-Meteo</strong> receives a city name, only when you ask Rickie about the weather and name one.</li>
-  <li><strong>Our hosting and database providers</strong> run the service and so hold the data. <span class="todo">Owner to confirm: providers, regions and log retention.</span></li>
+  <li><strong>Our hosting and database providers</strong> run the service and so hold the data. Like any website, our host sees the network address and browser details of each request. <!-- TIM CHECK: name the providers (web host Render; database provider?), their regions, and how long request logs are kept. Not in the code. --></li>
+  <li><strong>Our email provider</strong> (Resend), if it is set up, sends safety alerts to us, the operator. They go to one fixed address and are never sent to you or anyone else. <!-- TIM CHECK: remove this line if Resend is not configured in production. --></li>
   <li><strong>Your teammates</strong> see your display name (or a neutral label), whether you moved today, your current streak, and what you post in the team. There are no public profiles.</li>
 </ul>
 
-<h2>Children</h2>
-<p><span class="todo">Owner decision pending: the age policy (who may use StreakFit and how parental consent works) is not decided, so this section is not written yet.</span></p>
+<h2 id="children">Children and teens</h2>
+<p>StreakFit is for a general audience, and some people who use it are children. At sign-up everyone answers the same question: the month and year they were born. Only the resulting age group is kept.</p>
+<ul>
+  <li><strong>Under 13:</strong> no account is created, and the username and password typed in are not sent to us. Instead we offer <strong>Kids mode</strong>, a limited version of StreakFit. Kids mode has no account, no Ask Rickie or any AI, no teams, no chat, no photos and nothing to type in. Progress (which days you moved and your best run) is kept only in that device's browser storage. Kids mode sends nothing to us: the page is built so it cannot send data, and it uses no cookies and no analytics, not even counts. "Delete Kids mode data" in Kids mode removes it from the device. As with any web page, our host still sees the network address and browser details when the page is loaded.</li>
+  <li><strong>13 to 17:</strong> teens can have an account and use the daily mission, teams, team chat and team photos, with the same blocking, reporting and moderation as everyone. Ask Rickie is not available to teens.</li>
+  <li><strong>18 and over:</strong> everything, including Ask Rickie.</li>
+  <li><strong>Accounts made before the age question:</strong> they are asked once. Until it is answered, Ask Rickie and teams are not available.</li>
+  <li><strong>If an account holder tells us they are under 13:</strong> the account is locked at once and collects nothing more. Its owner can still download or delete it. Teammates no longer see it. We then delete it after $child_lock_days days.</li>
+</ul>
+<p>We do not ask for parental consent, because we do not knowingly keep personal information from children under 13. If you are a parent or guardian and think your child under 13 has a StreakFit account, email us at the address below and we will delete it.</p>
+<!-- TIM CHECK: the locked-account deletion after N days is done by the operator (/admin, Locked accounts) or by the sweeper only when STREAKFIT_CHILD_LOCK_SWEEP=on; it is OFF by default. Turn it on, or commit to doing it by hand, before relaunch. -->
+
+<h2>Changes</h2>
+<p>If we change this policy we will update this page and the date below. For a change that affects how we use data you already gave us, we will tell you in the app first.</p>
 
 <h2>Contact</h2>
-<p><span class="todo">Owner to confirm: operator name and a privacy contact.</span></p>
+<p>StreakFit is run by Tim Hill / Mudman's Mad Lab. For any privacy question or request, including deleting a child's account, email <a href="mailto:webmaster@mudmantimsapps.com">webmaster@mudmantimsapps.com</a>.</p>
 
-<p class="muted">Draft generated from the app's own retention settings. Effective date: <span class="todo">owner to set</span>.</p>
+<p class="muted">Retention numbers on this page come from the app's own settings. Effective date: 18 December 2026. <!-- TIM CHECK: set this to the day the page actually goes live. --></p>
 <p><a href="/">Back to StreakFit</a></p>
 </main>
 </body>

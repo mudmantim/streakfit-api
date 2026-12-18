@@ -6,10 +6,10 @@
   says there is none rather than promising one).
 * Team history -- moments, challenges, "a photo was shared" -- outlives a
   deleted account without the person's name, and nothing said so (Gap 5a).
-* There was no privacy page at all (Gap 4). /privacy is a DRAFT for the
-  owner's review, and its day counts come from the constants the code
-  enforces. Owner decision #5 (2026-11-14): it is NOT published -- 404 and no
-  links -- until PRIVACY_PAGE_PUBLISHED is turned on.
+* There was no privacy page at all (Gap 4). Its day counts come from the
+  constants the code enforces. Owner decision of 2026-12-18 ("write it"),
+  replacing #5 of 2026-11-14: it is finished and PUBLISHED by default, linked
+  from sign-up and Settings; STREAKFIT_PRIVACY_PAGE_PUBLISHED=0 turns it off.
 * Owner decisions #2-#4 (2026-11-14): messages and history have no time limit,
   said plainly; photos are "scheduled for erasure", kept only by a legal hold.
 """
@@ -98,23 +98,30 @@ def test_the_delete_screen_discloses_what_stays_and_what_happens_to_teams():
     assert 'Hand over the team' not in body
 
 
-# ── The privacy page: a draft, NOT published (owner decision #5) ──────────
+# ── The privacy page: published by default (owner decision 2026-12-18) ────
 
 @pytest.fixture()
 def published(app):
-    """The owner has published the page (STREAKFIT_PRIVACY_PAGE_PUBLISHED=1)."""
+    """The default: the page is published."""
     app.config['PRIVACY_PAGE_PUBLISHED'] = True
+    yield
+
+
+@pytest.fixture()
+def unpublished(app):
+    """The off switch (STREAKFIT_PRIVACY_PAGE_PUBLISHED=0)."""
+    app.config['PRIVACY_PAGE_PUBLISHED'] = False
     try:
         yield
     finally:
-        app.config['PRIVACY_PAGE_PUBLISHED'] = False
+        app.config['PRIVACY_PAGE_PUBLISHED'] = True
 
 
-def test_the_privacy_flag_is_off_unless_the_environment_says_exactly_1():
-    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is False
+def test_the_privacy_page_is_published_unless_the_environment_says_exactly_0():
+    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is True
     src = (ROOT / 'app.py').read_text(encoding='utf-8')
     assert ("app.config['PRIVACY_PAGE_PUBLISHED'] = (\n"
-            "    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED') == '1')") in src
+            "    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED', '1').strip() != '0')") in src
 
 
 UNPUBLISHED_PATHS = ['/privacy', '/privacy/', '/privacy?x=1', '/privacy.html',
@@ -125,19 +132,20 @@ UNPUBLISHED_PATHS = ['/privacy', '/privacy/', '/privacy?x=1', '/privacy.html',
 
 
 @pytest.mark.parametrize('path', UNPUBLISHED_PATHS)
-def test_no_url_serves_the_draft_while_it_is_unpublished(client, path):
+def test_no_url_serves_the_page_while_it_is_switched_off(client, unpublished, path):
     unknown = client.get('/no-such-page-at-all')
     for method in ('GET', 'HEAD'):
         r = client.open(path, method=method)
         assert r.status_code == 404, (method, path, r.status_code)
         if method == 'GET':
             body = r.get_data(as_text=True)
-            assert 'privacy-draft-banner' not in body and 'DRAFT' not in body
+            assert 'How StreakFit handles your data' not in body
             # Indistinguishable from any unknown path.
             assert r.get_json() == unknown.get_json()
 
 
-def test_no_page_links_to_the_privacy_page_while_it_is_unpublished(client):
+def test_no_page_links_to_the_privacy_page_while_it_is_switched_off(client, unpublished):
+    A._ASSET_VERSION_CACHE.pop('__rendered_index__:privacy=0', None)
     for path in ('/', '/static/index.html', '/admin', '/static/app.js',
                  '/static/admin.html', '/manifest.json', '/static/manifest.json',
                  '/sw.js'):
@@ -152,18 +160,18 @@ def test_no_page_links_to_the_privacy_page_while_it_is_unpublished(client):
     assert '<!--privacy-link:' not in root      # the markers are removed, not shown
 
 
-def test_the_draft_is_kept_in_the_repo():
+def test_the_page_is_no_longer_a_draft():
     html = (ROOT / 'pages' / 'privacy.html').read_text(encoding='utf-8')
-    assert 'id="privacy-draft-banner"' in html and 'NOT PUBLISHED' in html
+    assert 'privacy-draft-banner' not in html and 'DRAFT' not in html
+    assert 'Owner to confirm' not in html and 'class="todo"' not in html
 
 
-def test_the_privacy_page_is_served_signed_out_and_marked_draft(client, published):
+def test_the_privacy_page_is_served_signed_out(client, published):
     r = client.get('/privacy')
     assert r.status_code == 200
     assert r.headers['Content-Type'].startswith('text/html')
     html = r.get_data(as_text=True)
-    assert 'id="privacy-draft-banner"' in html and 'DRAFT' in html
-    assert 'not yet StreakFit' in html
+    assert '<title>StreakFit privacy policy</title>' in html
     # Every placeholder was filled; nothing like $photo_days leaks through.
     assert not re.search(r'\$[a-z_]+', html)
 
@@ -199,14 +207,38 @@ def test_the_privacy_page_photo_wording_is_conditional(client, published):
 
 
 def test_the_privacy_page_invents_no_legal_facts(client, published):
-    """Open decisions are marked as the owner's, never filled in."""
+    """Facts the code cannot supply are TIM CHECK comments, never filled in;
+    and the page claims no law it complies with."""
     html = client.get('/privacy').get_data(as_text=True)
-    for marker in ('Owner to confirm: operator name and a privacy contact',
-                   'Owner decision pending: the age policy'):
-        assert marker in html
-    # Decided 2026-11-14 (#2): no time limit, so no "to confirm" marker left.
-    assert 'Owner to confirm: a message retention period' not in html
-    assert 'COPPA' not in html and 'GDPR' not in html
+    assert html.count('<!-- TIM CHECK:') >= 4
+    assert 'COPPA' not in html and 'GDPR' not in html and 'complian' not in html.lower()
+
+
+def test_the_privacy_page_names_the_operator_and_contact_only(client, published):
+    html = client.get('/privacy').get_data(as_text=True)
+    assert "Tim Hill / Mudman's Mad Lab" in html
+    assert 'mailto:webmaster@mudmantimsapps.com' in html
+    assert 'Michigan' not in html
+    # No street address: no ZIP-like number or street words.
+    assert not re.search(r'\b\d{5}(?:-\d{4})?\b', html)
+    for word in (' Street', ' St.', ' Avenue', ' Ave', ' Road', ' Suite', 'P.O. Box'):
+        assert word not in html
+
+
+def test_the_privacy_page_discloses_anthropic_and_the_age_rules(client, published):
+    html = client.get('/privacy').get_data(as_text=True)
+    assert 'Anthropic' in html and 'Ask Rickie is for people 18 and over' in html
+    assert 'Ask Rickie is not available to teens' in html
+    assert 'Kids mode' in html and 'no account' in html
+    assert 'never the month or year' in html
+    assert f'after {A._child_lock_retention_days()} days' in html
+    assert 'not stored and not sent to Anthropic' in html
+
+
+def test_the_age_rules_on_the_page_match_the_code():
+    """What the page says each band may do is what can() allows."""
+    assert A.CAP_ASK_RICKIE not in A._teen_capabilities()
+    assert {'teams', 'team_chat', 'team_photos'} <= set(A._teen_capabilities())
 
 
 def test_once_published_the_page_is_linked_from_sign_up_and_settings(client, published):
@@ -293,10 +325,9 @@ def test_round8_the_privacy_draft_describes_ownerless_teams(client, published):
         assert stale not in html
 
 
-def test_round8_the_privacy_draft_is_still_unpublished(client):
-    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is False
-    r = client.get('/privacy')
-    assert r.status_code == 404 and r.get_json() == {"error": "Not found"}
+def test_round8_the_privacy_page_is_published_by_default(client):
+    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is True
+    assert client.get('/privacy').status_code == 200
 
 
 def test_round8_the_hand_over_help_text_states_the_rule():

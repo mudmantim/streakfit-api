@@ -3900,12 +3900,12 @@ def frontend():
 
 _PRIVACY_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pages', 'privacy.html')
 
-# OWNER DECISION #5 (Tim, 2026-11-14): the draft privacy page is NOT published.
-# Until the owner approves its text and turns this on, /privacy answers the
-# same 404 as any unknown path and no page links to it. Off unless the
-# environment says exactly '1'; tests flip app.config directly.
+# Owner decision of 2026-12-18 ("write it"), replacing decision #5 of
+# 2026-11-14: the privacy policy is written and published BY DEFAULT, linked
+# from sign-up and Settings. STREAKFIT_PRIVACY_PAGE_PUBLISHED=0 (exactly '0')
+# is the off switch and restores the old 404; tests flip app.config directly.
 app.config['PRIVACY_PAGE_PUBLISHED'] = (
-    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED') == '1')
+    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED', '1').strip() != '0')
 
 # Placeholder in static/index.html -> the link it becomes once published.
 _PRIVACY_LINKS = {
@@ -3930,11 +3930,11 @@ def _privacy_page_published():
 
 @app.route('/privacy')
 def privacy_page():
-    """How StreakFit handles data: a DRAFT page for owner review (2026-11-13).
+    """How StreakFit handles data: the published privacy policy (2026-12-18).
 
-    UNPUBLISHED unless PRIVACY_PAGE_PUBLISHED is on (owner decision #5): until
-    then this is abort(404), the same JSON 404 as any path that does not
-    exist, and _render_index_html leaves the sign-up and Settings links out.
+    Published by default. With PRIVACY_PAGE_PUBLISHED off this is abort(404),
+    the same JSON 404 as any path that does not exist, and
+    _render_index_html leaves the sign-up and Settings links out.
 
     Once published: signed out, static, linked from sign-up and Settings. The
     retention numbers are filled from the same constants the code enforces,
@@ -3952,6 +3952,7 @@ def privacy_page():
             photo_days=PHOTO_RETENTION_DAYS,
             evidence_text_days=EVIDENCE_RETENTION_DAYS_AFTER_CLOSURE,
             evidence_photo_days=PHOTO_EVIDENCE_MAX_AGE_DAYS,
+            child_lock_days=_child_lock_retention_days(),
         )
     resp = app.make_response(html)
     resp.headers['Content-Type'] = 'text/html; charset=utf-8'
