@@ -1,7 +1,7 @@
 """Ask Rickie: what spends a person's daily questions, and the breaker's
 half-open state.
 
-The daily allowance (10/day) is the AI-question quota: it is spent by a
+The daily allowance (5/day since 2026-12-18; was 10) is the AI-question quota: it is spent by a
 question that reached the model, whatever came back. The per-minute limit
 (3/min) is the cheap request throttle: it is spent by every request that
 reaches the route, including ones refused before the model. A request the
@@ -44,7 +44,7 @@ def _used(suffix):
 
 
 def day_used():
-    return _used("/10/1/day")
+    return _used("/5/1/day")
 
 
 def minute_used():
@@ -126,21 +126,21 @@ def test_a_question_that_reached_the_provider_spends_one_even_if_it_failed(
         srv.close()
 
 
-def test_the_daily_limit_still_stops_the_eleventh_question(client, monkeypatch, limits_on):
+def test_the_daily_limit_still_stops_the_sixth_question(client, monkeypatch, limits_on):
     _fake_ok(monkeypatch)
     token = register_and_login(client, "q_cap")
-    # Spend nine through the real route, a few at a time to stay under 3/min.
+    # Spend four through the real route, a few at a time to stay under 3/min.
     store = appmod.limiter.storage
     user = appmod.User.query.filter_by(username="q_cap").first()
-    for i in range(9):
+    for i in range(4):
         assert _ask(client, token).status_code == 200, i
         for k in [k for k in getattr(store, "local", store).storage if k.endswith("/3/1/minute")]:
             getattr(store, "local", store).storage.pop(k)     # reset ONLY the minute window
-    assert day_used() == 9 and user is not None
-    assert _ask(client, token).status_code == 200      # the tenth
+    assert day_used() == 4 and user is not None
+    assert _ask(client, token).status_code == 200      # the fifth
     for k in [k for k in getattr(store, "local", store).storage if k.endswith("/3/1/minute")]:
         getattr(store, "local", store).storage.pop(k)
-    assert _ask(client, token).status_code == 429      # the eleventh
+    assert _ask(client, token).status_code == 429      # the sixth
 
 
 def test_breaker_refusals_cannot_be_hammered_past_the_minute_limit(client, monkeypatch, limits_on):
@@ -158,7 +158,7 @@ def test_someone_out_of_daily_questions_is_refused_before_anything_else(client, 
     token = register_and_login(client, "q_spent")
     store = appmod.limiter.storage
     local = getattr(store, "local", store)
-    for _ in range(10):
+    for _ in range(5):
         assert _ask(client, token).status_code == 200
         for k in [k for k in local.storage if k.endswith("/3/1/minute")]:
             local.storage.pop(k)

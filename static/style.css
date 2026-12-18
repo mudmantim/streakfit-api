@@ -4640,3 +4640,6 @@ body.rickie-off #rickie-roam-help {
 .age-locked-actions button { min-height: 44px; }
 .age-question-overlay .danger-actions { display: flex; gap: .5rem; }
 .age-question-overlay .danger-actions button { flex: 1; min-height: 44px; }
+
+/* Ask Rickie: the AI disclosure under the input (2026-12-18). */
+.coach-ai-notice { margin: 6px 2px 0; font-size: .8rem; color: var(--text-secondary, #6b5b4b); }

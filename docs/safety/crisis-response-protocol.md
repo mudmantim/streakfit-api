@@ -101,6 +101,22 @@ one place — `_SENSITIVE_VETO`, which decides what may be **stored** — and th
 is a deliberately over-broad filter whose failure mode is discarding an
 innocuous note. It is not, and must not become, the safety behaviour.
 
+**Addition, 2026-12-18 (owner decision "narrow the AI coach").** A second,
+narrow keyword pass, `_coach_precheck`, now runs in `/api/coach` before the
+model. It adds to the mechanism; it does not replace it:
+
+- A clear self-harm phrase gets a fixed reply at once (take it seriously,
+  this is bigger than Rickie, call your local emergency number, tell someone
+  you trust). That reply does not depend on the provider being up or the
+  day's questions being left, and the message is neither sent to the provider
+  nor stored.
+- Clear requests for medical, diet, injury or mental-health advice, and
+  clearly off-topic tasks, get a fixed polite decline without a model call.
+- Everything it does not match still goes to the instructed model, which
+  remains the mechanism for the indirect and ambiguous cases above. The
+  patterns are kept narrow so that a false positive (a real exercise question
+  answered with a decline) stays rare.
+
 ## 8. What is NOT implemented
 
 Stated plainly so nobody reads this document as more than it is:

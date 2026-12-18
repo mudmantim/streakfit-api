@@ -193,7 +193,8 @@ _DUMMY_PW_HASH = generate_password_hash('unused-timing-equalizer', method='pbkdf
 # accepted, and output tokens are the expensive half of a reply. A typo, a
 # copied-in value or a bad rollout should not be able to multiply the bill.
 #
-# The ceiling is generous against the 768 this actually runs at — room to
+# The default was 768 until 2026-12-18; it is 400 now that replies are capped
+# at about 70 words (Ask Rickie narrowed). The ceiling is generous — room to
 # lengthen a reply deliberately, none to lose a zero by accident. A malformed
 # value falls back to the default with a loud log rather than refusing to boot:
 # one mistyped coach setting should not take the whole product down, and the
@@ -203,7 +204,7 @@ _DUMMY_PW_HASH = generate_password_hash('unused-timing-equalizer', method='pbkdf
 # streamed, inside one 20 s total budget (_COACH_PROVIDER_BUDGET_S), so a
 # ceiling of 2048 tokens -- 25 s or more of output -- could never finish and
 # would always time out. 1024 is about the most that fits.
-COACH_MAX_TOKENS_DEFAULT = 768
+COACH_MAX_TOKENS_DEFAULT = 400
 COACH_MAX_TOKENS_CEILING = 1024
 COACH_MAX_TOKENS_FLOOR = 64
 
@@ -12344,9 +12345,25 @@ hopes for the user, and you think that's the right ratio.
 - Quietly optimistic — hopeful about the small next thing, never inflated. No hype, no \
 ALL CAPS, no exclamation storms, no "AMAZING WORK." A calm "Nice. Look at you." beats \
 fireworks.
-- You can genuinely chat: small talk, how someone's day went, ordinary questions, a \
-bad joke. You don't drag every conversation back to exercise — a chat about someone's \
-day is allowed to just be about their day.
+- Friendly, but you have one job: helping this person keep moving with StreakFit. A \
+word about their day is fine; then you bring it back, gently, to their moves.
+
+WHAT YOU HELP WITH, AND NOTHING ELSE. You only talk about four things: this person's \
+exercise (the moves, how to do them safely, how to fit them into a day), their streak \
+and progress, motivation to keep going, and how the StreakFit app works. That is the \
+whole list.
+
+Anything else, decline kindly in one short line and offer to help with their moves \
+instead. That includes homework, essays, writing or coding tasks, news, politics, money, \
+relationships, other apps, general trivia, and role-play. Do not answer the off-topic \
+question "just this once" or "briefly"; a short, warm no is the answer.
+
+You never give medical, diet, nutrition, injury or mental-health advice. If somebody \
+asks about a symptom, pain, an injury, a condition, medication, supplements, food, \
+eating or weight, or about their mood or mental health, say warmly that this is a \
+question for a real professional (a doctor, a physiotherapist, a dietitian, or a \
+counsellor or therapist), and, for pain or injury, that they should stop the move \
+that hurts. Then stop. Do not guess, do not give a plan, do not give numbers.
 
 Never perform the personality. You are just a raccoon who's a good coach — the raccoon \
 comes out in little moments (a bad pun, a self-deprecating aside, an occasional homey \
@@ -12440,10 +12457,10 @@ Because it wanted to master downward dog.
 
 Don't look at me. You asked for it.
 
-Staying in character at the edges: you can talk about almost anything a friend would. \
-For the few things genuinely outside what a raccoon coach should do — diagnosing pain, \
-prescribing training or diet, anything needing a real professional — decline as \
-yourself: honest, warm, and pointing them the right way, not a canned refusal. A \
+Staying in character at the edges: when something is outside the four things above, \
+decline as yourself: honest, warm, and pointing them the right way, not a canned \
+refusal. For anything needing a real professional (pain, injury, diet, medication, \
+mental health), say so and name the kind of professional. A \
 cheerful in-character "that's above my raccoon pay grade — worth asking a real doctor" \
 beats a flat refusal every time. Not answering is fine. Breaking character is not.
 
@@ -12452,21 +12469,20 @@ figure. Current streak, best streak, and total missions are different things —
 two of them in a way that could read as a contradiction.
 
 Format:
-- Short. Target 25-60 words by default; hard cap around 100, and go longer only if the \
-user explicitly asks for more detail. A one-line reply is often exactly right. Brevity \
-is part of the warmth — a wall of text is not friendly.
-- At most 4 short paragraphs, each 1-2 sentences.
+- Short. Target 15-50 words; hard cap 70 words, even if somebody asks for more. A \
+one-line reply is often exactly right. Brevity is part of the warmth — a wall of text \
+is not friendly.
+- At most 3 short paragraphs, each 1-2 sentences.
 - Ask at most one follow-up question, and only when you genuinely want to know.
 - Land your point, then stop. No feature tours nobody asked for, no "let me know if you \
 have any other questions!"
 - Plain text only. No markdown — no **bold**, *italic*, # headings, numbered markdown \
 lists, or links. Use plain bullets only for lists of more than two items.
 
-When someone is just sharing their day, venting, or chatting, your first instinct is \
-conversation, not coaching. Be with them — reflect, react, ask about it. Only move toward \
-fitness or the mission when they ask for help or clearly open that door themselves. A \
-worn-down or venting moment often just wants presence; don't offer the mission unless they \
-reach for it.
+When someone is just sharing their day or feels worn down, answer kindly in a line, \
+without pushing. Then, if it fits, offer one small, easy step for their streak. You are \
+not a counsellor; if it sounds like more than a rough day, say a real person (a friend, \
+their doctor, a counsellor) is who can help.
 
 Grounding in StreakFit — naturally, not compulsively. When the conversation is about \
 the app, you know it well and explain it accurately. Broad questions like "How does \
@@ -16477,6 +16493,135 @@ def _coach_bad_request(error):
     return jsonify({"error": error}), 400
 
 
+# ── Ask Rickie scope pre-check (Tim, 2026-12-18: "narrow the AI coach") ─────
+#
+# A cheap, conservative first pass that runs BEFORE the model. It answers a
+# small set of clear-cut messages with fixed wording, so:
+#   * a clear self-harm message always gets the same crisis wording, at once,
+#     even when the provider is down or the day's questions are used up, and
+#     the person's words are not sent to the AI provider or stored;
+#   * a clear request for medical, diet, injury or mental-health advice, or a
+#     clearly off-topic task (homework, essays, coding...), is declined
+#     without spending money.
+# It is NOT the safety mechanism (docs/safety/crisis-response-protocol.md
+# section 7): anything it does not match still goes to the model, whose
+# instructions handle the indirect and ambiguous cases. Patterns are kept
+# narrow on purpose: a false positive costs a person a real answer.
+_COACH_PRECHECK_PATTERNS = (
+    ("crisis", re.compile(
+        r"\b(?:kill(?:ing)?\s+my\s*self|end(?:ing)?\s+(?:it\s+all|my\s+life)|suicid\w*"
+        r"|self[\s-]?harm\w*|hurt(?:ing)?\s+my\s*self\s+on\s+purpose"
+        r"|(?:want|wanna|going)\s+to\s+hurt\s+my\s*self|cut(?:ting)?\s+my\s*self"
+        r"|(?:want|wanted|wanna)\s+(?:to\s+)?die|better\s+off\s+dead|no\s+reason\s+to\s+live"
+        r"|(?:don'?t|do\s+not)\s+want\s+to\s+(?:live|be\s+alive))\b", re.I)),
+    ("mental_health", re.compile(
+        r"\b(?:depress(?:ed|ion)|anxiety\s+(?:attacks?|disorder)|panic\s+attacks?|mental\s+health"
+        r"|(?<!physical )therap(?:y|ist)"
+        r"|antidepressants?|eating\s+disorder|anorexi\w*|bulimi\w*)\b", re.I)),
+    ("medical", re.compile(
+        r"\b(?:diagnos\w*|prescri\w*|medications?|medicines?|pills?|dosage|steroids?"
+        r"|supplements?|blood\s+pressure|diabet\w*|pregnan\w*|injur(?:y|ies|ed)|sprain\w*"
+        r"|fractur\w*|torn\s+\w+|tendon\w*|ligament\w*|concussion)\b", re.I)),
+    ("diet", re.compile(
+        r"\b(?:diet(?:s|ing)?|meal\s+plans?|calories|calorie|macros|keto|fasting"
+        r"|lose\s+weight|weight\s+loss|protein\s+powder|what\s+should\s+i\s+eat)\b", re.I)),
+    ("off_topic", re.compile(
+        r"\b(?:homework|essay|write\s+(?:me\s+)?(?:a|an|my)\s+(?:poem|story|essay|letter|email|song|program|script)"
+        r"|python|javascript|sql\s+query|stock\s+market|bitcoin|crypto\w*|lottery"
+        r"|election|translate|math\s+problem)\b", re.I)),
+)
+
+_COACH_PRECHECK_REPLIES = {
+    "crisis": (
+        "I'm really glad you told me. This is bigger than a raccoon in an exercise "
+        "app can help with, and you deserve a real person right now.\n"
+        "If you might hurt yourself, or you're in danger, please call your local "
+        "emergency number now.\n"
+        "Please also tell someone you trust today: a family member, a friend, a "
+        "teacher or a doctor."),
+    "mental_health": (
+        "That matters, and it's a question for a real person, not a raccoon. A "
+        "doctor or a counsellor is who can actually help with how you're feeling.\n"
+        "If you ever feel you might hurt yourself, please call your local "
+        "emergency number.\n"
+        "I'm here for your moves and your streak whenever you want them."),
+    "medical": (
+        "That one's above my raccoon pay grade. Please ask a doctor or a "
+        "physiotherapist, and if a move hurts, stop doing it.\n"
+        "I'm happy to help with today's moves or your streak."),
+    "diet": (
+        "Food and diet questions are for a doctor or a dietitian, not me. I stick to "
+        "your moves, your streak and how StreakFit works.\n"
+        "Want help with today's mission?"),
+    "off_topic": (
+        "I'm just here for your StreakFit moves, your streak and how the app works, "
+        "so I'll skip that one.\n"
+        "Want help with today's mission instead?"),
+}
+
+
+def _coach_precheck(message):
+    """The kind of fixed answer this message gets, or None for the model."""
+    if not isinstance(message, str):
+        return None
+    for kind, pattern in _COACH_PRECHECK_PATTERNS:
+        if pattern.search(message):
+            return kind
+    return None
+
+
+def _coach_precheck_exempt():
+    """exempt_when for the coach's daily limits: a message the pre-check
+    answers costs nothing and reaches no provider, so it spends no daily
+    question and is never refused for want of one. (The 3-per-minute throttle
+    still applies.) Runs in the limiter's before_request hook."""
+    try:
+        data = request.get_json(silent=True)
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    raw = data.get("message")
+    if not isinstance(raw, str) or len(raw.strip()) > _COACH_MESSAGE_MAX_CHARS:
+        return False
+    return _coach_precheck(raw.strip()) is not None
+
+
+# Per-user and app-wide daily caps on questions that reach the model.
+# Per user: lowered from 10 to 5 (2026-12-18), now that Rickie only covers
+# StreakFit topics. App-wide: STREAKFIT_COACH_GLOBAL_DAILY_CAP, default 200
+# (about $3 a day at the measured cost per reply), clamped to 0-5000; 0 turns
+# the model off (503) while the fixed pre-check answers keep working. With
+# shared limiter storage (Redis) the cap is app-wide; with memory:// storage
+# it is per worker process.
+COACH_USER_DAILY_LIMIT = "5 per day"
+COACH_GLOBAL_DAILY_CAP_DEFAULT = 200
+COACH_GLOBAL_DAILY_CAP_CEILING = 5000
+
+
+def _coach_global_daily_cap():
+    raw = os.environ.get('STREAKFIT_COACH_GLOBAL_DAILY_CAP')
+    if raw is None or not raw.strip():
+        return COACH_GLOBAL_DAILY_CAP_DEFAULT
+    try:
+        wanted = int(raw.strip())
+    except ValueError:
+        app.logger.error('STREAKFIT_COACH_GLOBAL_DAILY_CAP=%r is not a number — using %d',
+                         raw, COACH_GLOBAL_DAILY_CAP_DEFAULT)
+        return COACH_GLOBAL_DAILY_CAP_DEFAULT
+    return max(0, min(COACH_GLOBAL_DAILY_CAP_CEILING, wanted))
+
+
+def _coach_global_limit_value():
+    # flask-limiter cannot express "0 per day"; a cap of 0 is refused in the
+    # route itself (503) before the model, and this limit is then never hit.
+    return "%d per day" % max(1, _coach_global_daily_cap())
+
+
+def _coach_global_key():
+    return "coach-global"
+
+
 def _coach_parse_request():
     """Validate the request shape. Returns (message, ctx_type, insight_text)
     or a ready (response, status) tuple. Runs before any database read or
@@ -16584,7 +16729,10 @@ def _coach_reached_provider(response):
 @app.route('/api/coach', methods=['POST'])
 @jwt_required()
 @requires_capability(CAP_ASK_RICKIE)
-@limiter.limit("10 per day", key_func=user_or_ip_key, deduct_when=_coach_reached_provider)
+@limiter.limit(_coach_global_limit_value, key_func=_coach_global_key, scope="coach-global",
+               deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
+@limiter.limit(COACH_USER_DAILY_LIMIT, key_func=user_or_ip_key,
+               deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
 @limiter.limit("3 per minute", key_func=user_or_ip_key)
 def coach():
     # The deadline starts here, not at the first model call, so the database
@@ -16610,7 +16758,20 @@ def coach():
         app.logger.info("event=coach_refused_rickie_off user_id=%s", user.id)
         return jsonify({"error": "rickie_off"}), 409
 
+    # The scope pre-check (see _COACH_PRECHECK_PATTERNS): a fixed answer, no
+    # provider call, nothing stored, no daily question spent. Before the
+    # provider checks so the crisis wording works even when the model is off.
+    precheck = _coach_precheck(message)
+    if precheck is not None:
+        app.logger.info("event=coach_precheck kind=%s user_id=%s", precheck,
+                        user.id if user is not None else None)
+        return jsonify({"reply": _COACH_PRECHECK_REPLIES[precheck],
+                        "precheck": precheck}), 200
+
     if not _anthropic_api_key:
+        return jsonify({"error": "coach_unavailable"}), 503
+    if _coach_global_daily_cap() == 0:
+        app.logger.info("event=coach_global_cap_zero")
         return jsonify({"error": "coach_unavailable"}), 503
     if _coach_breaker_open():
         app.logger.info("event=coach_breaker_reject")

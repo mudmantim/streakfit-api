@@ -178,7 +178,7 @@ def test_coach_uses_sonnet_5_config(client, monkeypatch):
     }, headers=auth_headers(token))
     assert resp.status_code == 200
     assert cap["model"] == "claude-sonnet-5"
-    assert cap["max_tokens"] == 768
+    assert cap["max_tokens"] == 400      # 768 until 2026-12-18 (replies now <= ~70 words)
     assert cap["thinking"] == {"type": "disabled"}
 
 

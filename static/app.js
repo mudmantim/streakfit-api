@@ -8755,9 +8755,16 @@ function openCoach(context) {
         inputRow.appendChild(_coachInput);
         inputRow.appendChild(_coachSendBtn);
 
+        // Disclosure, always visible under the box (Tim, 2026-12-18).
+        var aiNotice = document.createElement('p');
+        aiNotice.id = 'coach-ai-notice';
+        aiNotice.className = 'coach-ai-notice';
+        aiNotice.textContent = 'Your messages to Rickie are sent to Anthropic\u2019s AI to answer.';
+
         _coachPanel.appendChild(header);
         _coachPanel.appendChild(_coachThread);
         _coachPanel.appendChild(inputRow);
+        _coachPanel.appendChild(aiNotice);
 
         // Appended to the page itself rather than inserted before Side
         // Quests. The old mount point was an unguarded
@@ -8809,7 +8816,7 @@ var _coachOpenerShown = false;
 
 function _coachStarters() {
     var starters = [
-        'What should I do if a move hurts?',
+        'Help me stay motivated today',
         'How do streaks work here?',
         'What are acorns for?'
     ];
@@ -8827,7 +8834,7 @@ function _showCoachOpener() {
     _coachOpenerShown = true;
 
     _appendCoachMsg('coach',
-        'Ask me anything about StreakFit, or about moving your body. '
+        'Ask me about your moves, your streak, or how StreakFit works. '
         + 'If I do not know something, I will say so.');
 
     var row = document.createElement('div');

@@ -205,15 +205,19 @@ def test_the_coach_limits_are_what_we_think_they_are(app):
     import inspect
 
     src = inspect.getsource(appmod.coach)
-    assert '"10 per day"' in src or "'10 per day'" in src
+    # Per-user daily cap lowered from 10 to 5 (2026-12-18), plus an app-wide
+    # daily cap (STREAKFIT_COACH_GLOBAL_DAILY_CAP, default 200).
+    assert appmod.COACH_USER_DAILY_LIMIT == "5 per day"
+    assert "@limiter.limit(COACH_USER_DAILY_LIMIT" in inspect.getsource(appmod)
+    assert "_coach_global_limit_value" in inspect.getsource(appmod)
     assert '"3 per minute"' in src or "'3 per minute'" in src
     # The output budget moved out of the route and into configuration, so the
     # thing to pin is the effective VALUE rather than the literal — a test that
     # greps for `max_tokens=768` passes a route that reads an unbounded config
     # and fails one that is correct. Both halves are checked: the ceiling is
     # what we think, and the route actually uses it.
-    assert appmod.COACH_MAX_TOKENS == 768, (
-        f"the reply budget is {appmod.COACH_MAX_TOKENS}, not the 768 this was pinned at"
+    assert appmod.COACH_MAX_TOKENS == 400, (
+        f"the reply budget is {appmod.COACH_MAX_TOKENS}, not the 400 this was pinned at"
     )
     assert "max_tokens=COACH_MAX_TOKENS" in src
     # The message cap moved into the request parser (D53) as a named value.
