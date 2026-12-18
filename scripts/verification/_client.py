@@ -65,6 +65,19 @@ NO_TARGET_MESSAGE = (
 )
 
 
+# Operator-only diagnostics (since 2026-12-18 they need X-Admin-Secret).
+# The suite sends a secret ONLY to these two paths, and only if one was given:
+# over HTTP from STREAKFIT_VERIFY_ADMIN_SECRET (never hardcoded); in process,
+# the server's own ADMIN_SECRET.
+OPERATOR_DIAGNOSTIC_PATHS = ("/api/verification/self", "/api/build-identity")
+
+
+def _operator_header(path, secret):
+    if secret and path.split("?", 1)[0] in OPERATOR_DIAGNOSTIC_PATHS:
+        return {"X-Admin-Secret": secret}
+    return {}
+
+
 class ApiClient:
     """Thin JSON/HTTP wrapper over urllib."""
 
@@ -89,6 +102,7 @@ class ApiClient:
         headers = {"Content-Type": content_type or "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
+        headers.update(_operator_header(path, os.environ.get("STREAKFIT_VERIFY_ADMIN_SECRET")))
         qa_register = _is_qa_register(method, path, body)
         if qa_register and os.environ.get("STREAKFIT_QA_PROVISIONING_SECRET"):
             headers[QA_PROVISIONING_HEADER] = os.environ["STREAKFIT_QA_PROVISIONING_SECRET"]
@@ -145,6 +159,7 @@ class WsgiClient:
         headers = {}
         if token:
             headers["Authorization"] = "Bearer " + token
+        headers.update(_operator_header(path, os.environ.get("ADMIN_SECRET")))
         if chunked:
             # What gunicorn hands the app for a chunked request: no
             # Content-Length, and a server-terminated stream.

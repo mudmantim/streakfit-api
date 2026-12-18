@@ -49,6 +49,7 @@ os.close(fd)
 import atexit
 atexit.register(lambda: os.path.exists(path) and os.unlink(path))
 os.environ['DATABASE_URL'] = 'sqlite:///' + path
+os.environ.setdefault('ADMIN_SECRET', 'probe-admin-secret')  # diagnostics are operator-only
 logging.disable(logging.CRITICAL)
 import app as A
 A.app.logger.disabled = True
@@ -234,7 +235,8 @@ elif name == 'degraded_is_quiet':
     register()                                   # the one bounded failure
     t0 = srv.count()
     health = [call('get', '/api/health', '10.0.0.9')[:2] for _ in range(5)]
-    s, dt, r = call('get', '/api/verification/self', '10.0.0.8')
+    s, dt, r = call('get', '/api/verification/self', '10.0.0.8',
+                    headers={'X-Admin-Secret': os.environ['ADMIN_SECRET']})
     checks = {x['id']: x for x in (r.get_json() or {}).get('checks', [])}
     regs = [register() for _ in range(10)]
     out = {'health': tally(health), 'self_s': dt,

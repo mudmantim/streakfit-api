@@ -231,7 +231,8 @@ def run(api, results, scenario):
 
     # --- retention monitoring, from outside the process ----------------------
     #
-    # Production-safe: /api/verification/self needs no credential, and these
+    # Production-safe. Since 2026-12-18 /api/verification/self is operator-only:
+    # over HTTP set STREAKFIT_VERIFY_ADMIN_SECRET (see _client.py), and these
     # assertions are about the SHAPE of the answer and the honesty of its
     # states, never about forcing a particular verdict on a live service.
     #

@@ -731,6 +731,26 @@ limiter = Limiter(
 )
 
 
+# One shared failed-guess bucket (10/min, 50/hour per IP) for EVERY route that
+# takes X-Admin-Secret: all /api/admin/* routes, /api/build-identity and
+# /api/verification/self (2026-12-18; it used to cover only the moderation
+# routes, so the other admin routes allowed ~400 guesses a minute). Charged
+# only for a 403 on a request that sent a secret; see the moderation section
+# for the full reasoning.
+_admin_secret_failures = limiter.shared_limit(
+    "10 per minute;50 per hour", scope="admin-secret-failures",
+    deduct_when=lambda response: (response.status_code == 403
+                                  and bool(request.headers.get('X-Admin-Secret'))))
+
+
+_ADMIN_SECRET_MIN_BYTES = 32
+if 0 < len(os.environ.get('ADMIN_SECRET', '').encode('utf-8')) < _ADMIN_SECRET_MIN_BYTES:
+    app.logger.warning('ADMIN_SECRET is shorter than %d bytes; use a long random value',
+                       _ADMIN_SECRET_MIN_BYTES)
+
+
+
+
 def _ratelimit_gate():
     storage = limiter.storage
     return storage if isinstance(storage, _RateLimitGate) else None
@@ -4168,9 +4188,14 @@ def api_health():
 
 
 @app.route('/api/build-identity', methods=['GET'])
+@_admin_secret_failures
 @limiter.limit("60 per minute")
 def build_identity():
-    """Who is running. See the contract notes above before adding a field."""
+    """Who is running. See the contract notes above before adding a field.
+
+    Operator-only since 2026-12-18 (X-Admin-Secret): it gave the running
+    commit to anybody. Mudman Command's verifier must send the secret."""
+    _require_admin_secret()
     sha = _get_commit_sha()
 
     return jsonify({
@@ -4261,9 +4286,13 @@ def _roll_up(checks):
 # function body silently took its (absent) throttle too. It is unauthenticated
 # and it does real work -- a database round trip, a manifest parse and six icon
 # stats per call -- which is exactly the shape worth limiting.
+@_admin_secret_failures
 @limiter.limit("60 per minute")
 def verification_self():
     """The checks only this application can run on itself.
+
+    Operator-only since 2026-12-18 (X-Admin-Secret): it gave account counts
+    and subsystem state to anybody. Callers must send the secret.
 
     Command's own note is the design brief: an app answering 200 with an empty
     list has said nothing about its database or storage, and a naive roll-up
@@ -4273,6 +4302,7 @@ def verification_self():
 
     `observed` never carries user content. It carries counts.
     """
+    _require_admin_secret()
     checks = []
 
     started = datetime.utcnow()
@@ -5318,6 +5348,7 @@ def _get_commit_sha():
 
 
 @app.route('/api/admin/stats')
+@_admin_secret_failures
 @limiter.limit("120 per minute")
 def admin_stats():
     _require_admin_secret()
@@ -5593,6 +5624,7 @@ def _run_verification_background(run_id):
 
 
 @app.route('/api/admin/project-status')
+@_admin_secret_failures
 @limiter.limit("60 per minute")
 def admin_project_status():
     _require_admin_secret()
@@ -5636,6 +5668,7 @@ def admin_project_status():
 
 
 @app.route('/api/admin/system-health')
+@_admin_secret_failures
 @limiter.limit("60 per minute")
 def admin_system_health():
     _require_admin_secret()
@@ -5643,6 +5676,7 @@ def admin_system_health():
 
 
 @app.route('/api/admin/verify', methods=['POST'])
+@_admin_secret_failures
 @limiter.limit("6 per minute")
 def admin_verify_start():
     _require_admin_secret()
@@ -5670,6 +5704,7 @@ def admin_verify_start():
 
 
 @app.route('/api/admin/verify/status')
+@_admin_secret_failures
 @limiter.limit("120 per minute")
 def admin_verify_status():
     _require_admin_secret()
@@ -5697,6 +5732,7 @@ def admin_verify_status():
 
 
 @app.route('/api/admin/verify/history')
+@_admin_secret_failures
 @limiter.limit("60 per minute")
 def admin_verify_history():
     _require_admin_secret()
@@ -11642,10 +11678,8 @@ def create_report():
 # The per-route ceilings are generous for a person working a queue (the
 # operator page polls) and exist only so a leaked secret cannot be used to
 # hammer the database.
-_admin_secret_failures = limiter.shared_limit(
-    "10 per minute;50 per hour", scope="admin-secret-failures",
-    deduct_when=lambda response: (response.status_code == 403
-                                  and bool(request.headers.get('X-Admin-Secret'))))
+# _admin_secret_failures: defined with _require_admin_secret (it now covers
+# every /api/admin/* route and the two operator diagnostics).
 _moderation_read_limit = limiter.limit("120 per minute")
 _moderation_write_limit = limiter.limit("30 per minute")
 

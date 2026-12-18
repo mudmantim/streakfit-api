@@ -58,8 +58,9 @@ import app as appmod
 DEAD_BACKEND = "redis://127.0.0.1:1"
 
 PROBE = r"""
-import json, logging, sys
+import json, logging, os, sys
 from datetime import datetime
+os.environ.setdefault('ADMIN_SECRET', 'probe-admin-secret')  # diagnostics are operator-only
 logging.disable(logging.CRITICAL)
 import app as A
 A.app.logger.disabled = True
@@ -83,7 +84,7 @@ with A.app.test_client() as c:
     prime()
     out['health'] = c.get('/api/health').status_code
     prime()
-    r = c.get('/api/verification/self')
+    r = c.get('/api/verification/self', headers={'X-Admin-Secret': os.environ['ADMIN_SECRET']})
     out['self_status'] = r.status_code
     if r.status_code == 200:
         checks = {x['id']: x for x in r.get_json()['checks']}

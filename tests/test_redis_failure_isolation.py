@@ -108,6 +108,7 @@ class _BlackholeRedis:
 SCENARIO = r'''
 import json, os, sys, time
 sys.path.insert(0, os.environ['REPO'])
+os.environ.setdefault('ADMIN_SECRET', 'probe-admin-secret')  # diagnostics are operator-only
 import app as A
 A.limiter.enabled = True
 with A.app.app_context():
@@ -128,7 +129,7 @@ timed('login', lambda: c.post('/api/login', json={'username': 'x', 'password': '
 timed('lookup', lambda: c.get('/api/teams/lookup/ABCDEFGH'))
 timed('health_again', lambda: c.get('/health'))
 def self_check():
-    r = c.get('/api/verification/self')
+    r = c.get('/api/verification/self', headers={'X-Admin-Secret': os.environ['ADMIN_SECRET']})
     out['self_checks'] = {k['id']: k['status'] for k in r.get_json()['checks']
                           if k['id'].startswith('ratelimit.')}
     return r

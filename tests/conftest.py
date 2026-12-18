@@ -92,9 +92,53 @@ def app():
     flask_app.config.pop('QA_PROVENANCE', None)
 
 
+# Since 2026-12-18 /api/verification/self and /api/build-identity are
+# operator-only (X-Admin-Secret). The many tests that read them are about
+# what they SAY, not who may ask, so the shared `client` sends the test
+# secret to those two paths only, and only when the test set no header
+# itself. tests/test_admin_lockout_and_diagnostics.py checks the gate with a
+# plain app.test_client(), which sends nothing.
+TEST_ADMIN_SECRET = 'test-admin-secret-not-for-production-0123456789'
+_OPERATOR_DIAGNOSTIC_PATHS = ('/api/verification/self', '/api/build-identity')
+
+from flask.testing import FlaskClient as _FlaskClient  # noqa: E402
+
+
+class _OperatorDiagnosticsClient(_FlaskClient):
+    def open(self, *args, **kwargs):
+        path = args[0] if args and isinstance(args[0], str) else kwargs.get('path', '')
+        if isinstance(path, str) and path.split('?', 1)[0] in _OPERATOR_DIAGNOSTIC_PATHS:
+            headers = dict(kwargs.get('headers') or {})
+            # A test that sends its own credential (a secret or a token) is
+            # testing the gate itself: send nothing extra.
+            if 'X-Admin-Secret' not in headers and 'Authorization' not in headers:
+                headers['X-Admin-Secret'] = os.environ.get('ADMIN_SECRET') or ''
+                kwargs['headers'] = headers
+        return super().open(*args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _default_admin_secret():
+    """A known ADMIN_SECRET unless a test sets or removes its own. Set on
+    os.environ directly, not through monkeypatch, so a test that calls
+    monkeypatch.undo() mid-way keeps it; restored after the test."""
+    before = os.environ.get('ADMIN_SECRET')
+    if not before:
+        os.environ['ADMIN_SECRET'] = TEST_ADMIN_SECRET
+    yield
+    if before is None:
+        os.environ.pop('ADMIN_SECRET', None)
+    else:
+        os.environ['ADMIN_SECRET'] = before
+
+
 @pytest.fixture()
-def client(app):
-    return app.test_client()
+def client(app, _default_admin_secret):
+    app.test_client_class = _OperatorDiagnosticsClient
+    try:
+        return app.test_client()
+    finally:
+        app.test_client_class = None
 
 
 def qa_tooling_created(user_id, username):

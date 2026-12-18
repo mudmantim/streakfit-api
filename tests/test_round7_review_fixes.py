@@ -264,7 +264,9 @@ def _sweep_once():
 
 
 def _check(client):
-    checks = {c['id']: c for c in client.get('/api/verification/self').get_json()['checks']}
+    checks = {c['id']: c for c in client.get(
+        '/api/verification/self',
+        headers={'X-Admin-Secret': os.environ['ADMIN_SECRET']}).get_json()['checks']}
     return checks['retention.ownerless_teams']
 
 

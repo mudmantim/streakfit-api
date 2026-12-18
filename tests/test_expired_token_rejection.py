@@ -52,12 +52,13 @@ ADMIN = {
     'admin_report_detail', 'admin_report_action', 'admin_legal_hold', 'admin_photo_evidence', 'admin_stats',
     'admin_system_health', 'admin_verify_start', 'admin_verify_history', 'admin_verify_status',
     'admin_list_locked_accounts', 'admin_delete_locked_account',     # child-safety L-1
+    'build_identity', 'verification_self',    # operator-only since 2026-12-18
 }
 PUBLIC = {
     'frontend', 'admin_dashboard',      # HTML shells; /admin's data comes only from ADMIN routes
-    'service_worker', 'health', 'api_health', 'build_identity', 'verification_self',
+    'service_worker', 'health', 'api_health',
     'get_demo_daily', 'record_event', 'register', 'login',
-    'privacy_page',                     # static draft policy page, no user data
+    'privacy_page',                     # static policy page, no user data
     'kids_mode',                        # Kids mode page: no account, sends nothing
 }
 DENIED = {401}       # an invalid token was 422 until fix/invalid-token-401

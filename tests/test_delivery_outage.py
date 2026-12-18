@@ -208,10 +208,14 @@ def test_configuration_and_execution_never_collapse_into_one_answer(
             c['moderation.delivery_worker']['status']) == expect
 
 
-def test_the_outage_surface_needs_no_credential(client, monkeypatch):
-    """If finding out required the admin secret, finding out would require
-    being at a computer with it. This endpoint does not."""
-    monkeypatch.delenv('ADMIN_SECRET', raising=False)
+def test_the_outage_surface_answers_the_operator(client, monkeypatch):
+    """Until 2026-12-18 this needed no credential. Owner decision of that day:
+    /api/verification/self is operator-only (it gave account counts to
+    anybody), so finding out now needs the admin secret. The trade-off is
+    deliberate: an outage check from a machine without the secret now sees
+    403, not the delivery state."""
+    anon = client.application.test_client()
+    assert anon.get('/api/verification/self').status_code == 403
     resp = client.get('/api/verification/self')
 
     assert resp.status_code == 200
