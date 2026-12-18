@@ -2,8 +2,7 @@
 # so an entry can never excuse anything else. Values were classified without printing them.
 # See docs/operations/secret-scanning.md -> "Triaging a Gitleaks finding".
 #
-# NOT listed on purpose: photostate.json (rule jwt, commit d76815b). Those are real bearer tokens (expired
-# 2026-09-18 22:11 UTC); their origin is unconfirmed. They stay reported until the owner decides.
+# photostate.json (rule jwt, commit d76815b) is listed at the end of this file, with its reason.
 
 # Reviewed 2026-10-14 (Claude, first CI run 38548032272): Test-client passwords registered against a throwaway test database (ValidPass/WrongPass/Lantern-kettle/SyntheticPass/Alice-third-lantern)
 1ebb6358ad23ee523e7519c1dcfa7f174ef64cb1:tests/test_capability_routes.py:generic-api-key:272
@@ -63,3 +62,10 @@ d13dbd5cebfeb0bd20cb843f01e78a0370c2ab9e:docs/api/openapi.yaml:generic-api-key:4
 # Reviewed 2026-10-14 (Claude, CI run 38554486147): our scanner's own negative test case, the public JOSE header
 # {"alg":"HS256","typ":"JWT"} with no payload or signature. Not a token.
 6c4f04ee763bc8507f110546edc9201627d235ee:tests/test_no_committed_secrets.py:generic-api-key:75
+
+# Reviewed 2026-12-18 (Claude, for Tim): photostate.json holds two REAL HS256 access tokens (test accounts
+# Dad14443 / Olivia14443), expired 2026-09-18 22:11 UTC, both on line 1, so one fingerprint covers both.
+# Resolved by rotating the signing key: production JWT_SECRET_KEY was rotated by Tim on 2026-11-16 at the
+# PR #23 release (bdc17e3), and the old key was verified dead (a token it signed answers 401 Invalid
+# token). Tokens are expired AND their key is retired. File removed from the tree in 6c4f04e; history stays.
+d76815b78aca0c5ab0218c934722d0f6d347a498:photostate.json:jwt:1

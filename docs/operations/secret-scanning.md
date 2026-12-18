@@ -47,6 +47,7 @@ Output is redacted (`--redact`): it shows rule, file, line, commit and fingerpri
   - The file is removed from the tree on this branch and ignored, but it stays in public history.
   - **Owner decision:** if those tokens could have been signed with production's `JWT_SECRET_KEY`, rotating it is the conservative fix. They are expired, so the only residual risk is offline guessing of a weak key.
   - The finding is deliberately **not** in `.gitleaksignore`, so `secret-history` stays red until that decision is recorded.
+  - **Resolved 2026-12-18:** production `JWT_SECRET_KEY` was rotated on 2026-11-16 at the PR #23 release, and the old key was verified dead (a token it signed gets 401). The fingerprint `d76815b78aca0c5ab0218c934722d0f6d347a498:photostate.json:jwt:1` is now in `.gitleaksignore` with that reason. Both tokens are on line 1, so this one fingerprint covers both.
 - Our scanner missed it: it had no JWT rule. It now has one (header.payload.signature), and both scanners agree on exactly this one blob across all history.
 
 ## Making secret scanning required (plan, not applied)
