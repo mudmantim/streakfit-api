@@ -4653,3 +4653,22 @@ body.no-ask-rickie .coach-panel {
 
 /* Ask Rickie: the AI disclosure under the input (2026-12-18). */
 .coach-ai-notice { margin: 6px 2px 0; font-size: .8rem; color: var(--text-secondary, #6b5b4b); }
+
+/* Tester round 2 (NS8, nits): join requests. The owner's rows keep both
+   buttons together on the right, the same width, whatever the name length;
+   "Request sent" is a status, not an error. */
+.team-join-request-row { align-items: center; }
+.team-join-request-actions {
+    display: flex;
+    gap: .35rem;
+    flex-shrink: 0;
+    align-items: center;
+}
+.team-join-request-actions .team-roster-mod-btn { min-width: 4.75rem; }
+.join-request-sent {
+    color: var(--green);
+    font-size: .85rem;
+    min-height: 1.2rem;
+}
+.team-pending-requests { border-left: 3px solid var(--green); }
+.team-pending-line { margin: 0; }

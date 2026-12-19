@@ -2915,6 +2915,25 @@ class TeamJoinRequest(db.Model):
     )
 
 
+# Tester round 2 (NS8): a declined person could ask again at once. A decline
+# is remembered here, one row per (team, person), and a new request is
+# refused for JOIN_DECLINE_COOLDOWN_HOURS after it.
+JOIN_DECLINE_COOLDOWN_HOURS = 24
+
+
+class TeamJoinDecline(db.Model):
+    """The owner declined this person's request to join this team."""
+    __tablename__ = 'team_join_decline'
+    id = db.Column(db.Integer, primary_key=True)
+    team_id = db.Column(db.Integer, db.ForeignKey('team.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    declined_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('team_id', 'user_id', name='uq_team_join_decline'),
+    )
+
+
 class TeamMessage(db.Model):
     __tablename__ = 'team_message'
     id = db.Column(db.Integer, primary_key=True)
@@ -6780,6 +6799,11 @@ def _export_more(user, user_id):
         .join(Team, Team.id == TeamJoinRequest.team_id)
         .where(TeamJoinRequest.user_id == user_id)
     ).all()
+    join_declines = db.session.execute(
+        db.select(TeamJoinDecline.team_id, Team.name, TeamJoinDecline.declined_at)
+        .join(Team, Team.id == TeamJoinDecline.team_id)
+        .where(TeamJoinDecline.user_id == user_id)
+    ).all()
     unlocks = db.session.execute(
         db.select(UserFilterUnlock).where(UserFilterUnlock.user_id == user_id)
         .order_by(UserFilterUnlock.unlocked_at.asc())
@@ -6794,6 +6818,10 @@ def _export_more(user, user_id):
                   for t, n, j in memberships],
         "team_join_requests_pending": [
             {"team_id": t, "name": n, "requested_at": _iso(ca)} for t, n, ca in join_requests],
+        # A team's owner declined a request; kept JOIN_DECLINE_COOLDOWN_HOURS
+        # in effect, deleted with the account or the team (tester round 2).
+        "team_join_declines": [
+            {"team_id": t, "name": n, "declined_at": _iso(da)} for t, n, da in join_declines],
         "team_messages": [
             {"id": pid, "team_id": t, "text": b, "photo": ph is not None,
              "challenge": ch is not None, "sent_at": _iso(ca)}
@@ -9489,6 +9517,10 @@ def lookup_team_by_code(code):
     return _lookup_team_by_code(code)
 
 
+INVITE_EXPIRED_MESSAGE = ("This invite code has expired. Ask the team's owner "
+                          "for a new one.")
+
+
 def _invite_code_cutoff(now=None):
     """Codes issued (or last rotated) at or before this are expired."""
     return (now or datetime.utcnow()) - timedelta(days=INVITE_CODE_TTL_DAYS)
@@ -9527,18 +9559,28 @@ def _lookup_team_by_code(code):
     # An OWNERLESS team's code is refused inside the same statement (owner
     # decision #1, P4): nobody can invite into a team with no owner, and the
     # answer is the same generic 404 -- no oracle that the team lost its owner.
-    open_team_id = db.session.execute(
-        db.select(TeamInviteCode.team_id).where(
+    #
+    # Tester round 2: an expired code now says so ("This invite code has
+    # expired"), so the person asks the owner for a new one instead of
+    # retyping it. Still ONE statement: the expiry comes back with the row and
+    # is decided here, so an expired code costs the same work as any other.
+    # Only a code that was real and still points at an open team says
+    # "expired"; a deleted, empty or ownerless team's code is still the
+    # generic 404.
+    found = db.session.execute(
+        db.select(TeamInviteCode.team_id,
+                  db.func.coalesce(TeamInviteCode.rotated_at, TeamInviteCode.created_at)
+                  > _invite_code_cutoff()).where(
             TeamInviteCode.code == code.strip().upper(),
-            # An expired code answers like a code that never existed.
-            db.func.coalesce(TeamInviteCode.rotated_at, TeamInviteCode.created_at)
-            > _invite_code_cutoff(),
             db.exists().where(TeamMembership.team_id == TeamInviteCode.team_id),
             db.exists().where(Team.id == TeamInviteCode.team_id,
                               Team.created_by_user_id.isnot(None)))
-    ).scalar_one_or_none()
-    if open_team_id is None:
+    ).one_or_none()
+    if found is None:
         return jsonify({"error": "Invalid invite code"}), 404
+    open_team_id, fresh = found
+    if not fresh:
+        return jsonify({"error": INVITE_EXPIRED_MESSAGE, "expired": True}), 404
 
     team = db.session.get(Team, open_team_id)
     # A locked member is not counted (C-1). A team nobody visible is in
@@ -9743,9 +9785,10 @@ def join_team(team_id):
     # the row already locked, so no extra statement either.
     if not invite or invite.code != code or team.created_by_user_id is None:
         return jsonify({"error": "Invalid invite code"}), 403
-    # An expired code is a wrong code (owner decision 2026-12-18).
+    # An expired code is refused (owner decision 2026-12-18), and says so
+    # (tester round 2).
     if _invite_expired(invite):
-        return jsonify({"error": "Invalid invite code"}), 403
+        return jsonify({"error": INVITE_EXPIRED_MESSAGE, "expired": True}), 403
 
     existing = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
@@ -9771,6 +9814,18 @@ def join_team(team_id):
     # A team with a teen in it, or a teen joining: the code only asks; the
     # owner lets them in (owner decision 2026-12-18).
     if (_age_policy_enforced() and _age_band(user) == AGE_TEEN) or _team_has_teen(team_id):
+        # Declined in the last JOIN_DECLINE_COOLDOWN_HOURS: no new request
+        # (tester round 2, NS8). Older declines are forgotten here.
+        decline = db.session.execute(
+            db.select(TeamJoinDecline).where(TeamJoinDecline.team_id == team_id,
+                                             TeamJoinDecline.user_id == user_id)
+        ).scalar_one_or_none()
+        if decline is not None:
+            until = decline.declined_at + timedelta(hours=JOIN_DECLINE_COOLDOWN_HOURS)
+            if datetime.utcnow() < until:
+                return jsonify({"error": JOIN_DECLINED_MESSAGE, "declined": True,
+                                "retry_after": until.isoformat()}), 403
+            db.session.delete(decline)
         exists = db.session.execute(
             db.select(TeamJoinRequest).where(TeamJoinRequest.team_id == team_id,
                                              TeamJoinRequest.user_id == user_id)
@@ -9794,6 +9849,9 @@ def join_team(team_id):
     return jsonify({"message": "Joined team", "team_id": team_id}), 200
 
 
+JOIN_DECLINED_MESSAGE = ("The team's owner said no to your request. You can "
+                         "ask again tomorrow.")
+
 _JOIN_PENDING_BODY = {
     "pending": True,
     "message": "Request sent. The team's owner will let you in.",
@@ -9808,6 +9866,28 @@ def _admit_member(team_id, user_id):
     db.session.add(TeamMembership(team_id=team_id, user_id=user_id))
     create_team_moment(team_id, 'member_joined', subject_user_id=user_id)
     create_rickie_team_message(team_id, 'member_joined')
+
+
+def _remember_decline(team_id, user_id):
+    """Record (or refresh) a decline; the caller commits."""
+    row = db.session.execute(
+        db.select(TeamJoinDecline).where(TeamJoinDecline.team_id == team_id,
+                                         TeamJoinDecline.user_id == user_id)
+    ).scalar_one_or_none()
+    if row is None:
+        db.session.add(TeamJoinDecline(team_id=team_id, user_id=user_id))
+    else:
+        row.declined_at = datetime.utcnow()
+
+
+def _rotate_invite(invite):
+    """A new code, valid INVITE_CODE_TTL_DAYS from now. Requests still waiting
+    were made with the old code, so they go with it (tester round 2): the
+    owner rotating a code is the owner saying the old one should not work.
+    The caller holds the team lock and commits."""
+    invite.code = _generate_team_invite_code()
+    invite.rotated_at = datetime.utcnow()
+    db.session.execute(db.delete(TeamJoinRequest).where(TeamJoinRequest.team_id == invite.team_id))
 
 
 def _pending_join_request_count(team_id):
@@ -9831,12 +9911,43 @@ def list_join_requests(team_id):
         db.select(TeamJoinRequest).where(TeamJoinRequest.team_id == team_id)
         .order_by(TeamJoinRequest.created_at.asc())
     ).scalars().all()
+    # Tester round 2 (NS2): the owner approved blind ("Someone"). The owner
+    # now sees who is asking: their username, their display name if they set
+    # one, and their age band (adult or teen; anything else is "unknown",
+    # which can() treats as a child). The owner is the one person deciding
+    # whether to let them in, so this is shown to the owner only.
     names = _peer_names_for_ids(r.user_id for r in rows)
+    people = {u.id: u for u in db.session.execute(
+        db.select(User).where(User.id.in_([r.user_id for r in rows]))).scalars()} if rows else {}
+
+    def _band(uid):
+        band = _age_band(people.get(uid))
+        return band if band in (AGE_ADULT, AGE_TEEN) else "unknown"
+
     return jsonify([{
         "request_id": r.id,
-        "name": names.get(r.user_id) or "Someone",
+        "username": people[r.user_id].username if r.user_id in people else None,
+        "name": names.get(r.user_id),
+        "age_band": _band(r.user_id),
         "requested_at": r.created_at.isoformat(),
     } for r in rows]), 200
+
+
+@app.route('/api/me/join-requests', methods=['GET'])
+@jwt_required()
+@requires_capability(CAP_TEAMS)
+def my_join_requests():
+    """The teams this person has asked to join and is still waiting on
+    (tester round 2, NS8: after a reload the person asking saw nothing)."""
+    user_id = int(get_jwt_identity())
+    rows = db.session.execute(
+        db.select(TeamJoinRequest.team_id, Team.name, TeamJoinRequest.created_at)
+        .join(Team, Team.id == TeamJoinRequest.team_id)
+        .where(TeamJoinRequest.user_id == user_id)
+        .order_by(TeamJoinRequest.created_at.asc())
+    ).all()
+    return jsonify([{"team_id": t, "team_name": n, "requested_at": ca.isoformat()}
+                    for t, n, ca in rows]), 200
 
 
 @app.route('/api/teams/<int:team_id>/join-requests/<int:request_id>', methods=['POST'])
@@ -9868,6 +9979,8 @@ def decide_join_request(team_id, request_id):
         abort(404)
     db.session.delete(req)
     if decision == 'decline' or requester is None:
+        if decision == 'decline' and requester is not None:
+            _remember_decline(team_id, requester_id)
         db.session.commit()
         return jsonify({"message": "Request declined"}), 200
     # Approval re-checks what a join checks: they may have been suspended,
@@ -10118,8 +10231,7 @@ def _rotate_invite_code_locked(team_id):
     ).scalar_one_or_none()
     if invite is None:
         return None
-    invite.code = _generate_team_invite_code()
-    invite.rotated_at = datetime.utcnow()
+    _rotate_invite(invite)
     return invite.code
 
 
@@ -10198,11 +10310,12 @@ def rotate_team_invite(team_id):
     if not invite:
         abort(404)
 
-    invite.code = _generate_team_invite_code()
-    invite.rotated_at = datetime.utcnow()
+    _rotate_invite(invite)
     db.session.commit()
 
-    return jsonify({"message": "Invite code rotated", "invite_code": invite.code}), 200
+    return jsonify({"message": "Invite code rotated", "invite_code": invite.code,
+                    "invite_expires_at": (invite.rotated_at
+                                          + timedelta(days=INVITE_CODE_TTL_DAYS)).isoformat()}), 200
 
 
 @app.route('/api/teams/<int:team_id>/campfire', methods=['GET'])
@@ -15005,6 +15118,7 @@ _USER_PRIVATE_DELETES = [
     ("progress_event",     ProgressEvent,    "user_id"),
     ("team_membership",    TeamMembership,   "user_id"),
     ("team_join_request",  TeamJoinRequest,  "user_id"),
+    ("team_join_decline",  TeamJoinDecline,  "user_id"),
     ("coach_turn",         CoachTurn,        "user_id"),
     ("coach_note",         CoachNote,        "user_id"),
     ("user_filter_unlock", UserFilterUnlock, "user_id"),
@@ -15554,6 +15668,7 @@ _TEAM_ROW_DELETES = [
     ("team_campfire",    TeamCampfire,    "team_id"),
     ("team_invite_code", TeamInviteCode,  "team_id"),
     ("team_join_request", TeamJoinRequest, "team_id"),
+    ("team_join_decline", TeamJoinDecline, "team_id"),
     ("team_membership",  TeamMembership,  "team_id"),
 ]
 

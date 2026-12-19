@@ -440,6 +440,7 @@ function renderTeamsSection(state) {
         container.appendChild(_buildTeamCard(team));
     });
     container.appendChild(_buildTeamActionsCard(teams.length > 0));
+    _appendPendingJoinRequests(container);
 }
 
 // "Who you're building this with" is true of a populated tab and a small lie
@@ -584,6 +585,29 @@ function _buildTeamCard(team) {
 // a team or asks for one, and a person who reads this and closes it has used
 // StreakFit correctly. An empty state that implies you are missing out is the
 // same mistake as a card for a team nobody is in.
+// Requests this person is still waiting on (tester round 2, NS8): shown after
+// a reload too, not only in the moment the request is sent.
+function _appendPendingJoinRequests(container) {
+    api('/api/me/join-requests').then(function (res) {
+        if (!res || res.status !== 200 || !res.data || !res.data.length) return;
+        if (!container.isConnected) return;
+        var old = document.getElementById('team-pending-requests');
+        if (old) old.remove();
+        var wrap = document.createElement('div');
+        wrap.className = 'team-card team-pending-requests';
+        wrap.id = 'team-pending-requests';
+        wrap.setAttribute('role', 'status');
+        res.data.forEach(function (r) {
+            var line = document.createElement('p');
+            line.className = 'team-card-meta team-pending-line';
+            line.textContent = 'Request sent to join \u201c' + r.team_name
+                + '\u201d. Waiting for the team\u2019s owner to let you in.';
+            wrap.appendChild(line);
+        });
+        container.insertBefore(wrap, container.firstChild);
+    });
+}
+
 function _buildTeamActionsCard(hasTeams) {
     var card = document.createElement('div');
     card.className = 'team-card team-empty-card';
@@ -759,6 +783,8 @@ async function _submitCreateTeam(name, btn, input, errorEl) {
 
 async function _submitJoinTeam(code, btn, input, errorEl) {
     errorEl.textContent = '';
+    errorEl.className = 'error';
+    errorEl.removeAttribute('role');
     btn.disabled = true;
     input.disabled = true;
 
@@ -779,9 +805,14 @@ async function _submitJoinTeam(code, btn, input, errorEl) {
 
     if (result && result.status === 202) {
         // A team with a teen in it: the owner lets people in (2026-12-18).
+        // Good news, so not in the red error style (tester round 2, NS8).
         btn.disabled = false;
         input.disabled = false;
+        input.value = '';
+        errorEl.className = 'join-request-sent';
+        errorEl.setAttribute('role', 'status');
         errorEl.textContent = result.data.message || "Request sent. The team's owner will let you in.";
+        _appendPendingJoinRequests(document.getElementById('teams-list'));
         return;
     }
 
@@ -1791,6 +1822,15 @@ async function _submitRemoveMember(teamId, memberUserId, btn) {
     loadTeams();
 }
 
+// "Expires on Fri 25 Dec" (tester round 2): the server sends UTC without a
+// zone, so the Z is added before the browser shows it in local time.
+function _inviteExpiryHint(iso) {
+    var when = iso ? new Date(/Z|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z') : null;
+    if (!when || isNaN(when.getTime())) return 'Codes last 7 days. Only you can see this one.';
+    var day = when.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+    return 'This code expires on ' + day + '. Codes last 7 days. Only you can see this one.';
+}
+
 function _buildInviteSection(data) {
     var wrap = document.createElement('div');
     wrap.className = 'team-panel-info-section';
@@ -1813,7 +1853,7 @@ function _buildInviteSection(data) {
     expiry.className = 'field-hint team-invite-expiry';
     expiry.textContent = data.invite_expired
         ? 'This code has expired. Rotate it to get a new one.'
-        : 'Codes last 7 days. Only you can see this one.';
+        : _inviteExpiryHint(data.invite_expires_at);
     wrap.appendChild(expiry);
 
     var copyBtn = document.createElement('button');
@@ -1842,7 +1882,7 @@ function _buildInviteSection(data) {
             rotateBtn.disabled = false;
             if (!result || result.status !== 200) return;
             codeEl.textContent = result.data.invite_code;
-            expiry.textContent = 'Codes last 7 days. Only you can see this one.';
+            expiry.textContent = _inviteExpiryHint(result.data.invite_expires_at);
             rotateBtn.textContent = 'Rotated!';
             setTimeout(function () { rotateBtn.textContent = 'Rotate Code'; }, 1500);
         });
@@ -2065,10 +2105,25 @@ function _buildJoinRequestsSection(data) {
         if (!res || res.status !== 200) return;
         res.data.forEach(function (r) {
             var row = document.createElement('div');
-            row.className = 'team-roster-row';
+            row.className = 'team-roster-row team-join-request-row';
+            // Who is asking (tester round 2, NS2): username, display name if
+            // set, and adult/teen. textContent only: never innerHTML.
+            var who = document.createElement('div');
+            who.className = 'team-roster-main';
             var name = document.createElement('span');
-            name.textContent = r.name;   // textContent: never innerHTML
-            row.appendChild(name);
+            name.className = 'team-roster-name';
+            name.textContent = r.username || r.name || 'Someone';
+            who.appendChild(name);
+            var meta = document.createElement('span');
+            meta.className = 'team-roster-status';
+            var band = r.age_band === 'adult' ? 'Adult (18+)'
+                : r.age_band === 'teen' ? 'Teen (13-17)' : 'Age not given';
+            meta.textContent = (r.name && r.name !== r.username ? r.name + ' \u00b7 ' : '') + band;
+            who.appendChild(meta);
+            row.appendChild(who);
+            var actions = document.createElement('div');
+            actions.className = 'team-join-request-actions';
+            row.appendChild(actions);
             ['approve', 'decline'].forEach(function (decision) {
                 var b = document.createElement('button');
                 b.type = 'button';
@@ -2086,7 +2141,7 @@ function _buildJoinRequestsSection(data) {
                         b.textContent = (out && out.data && out.data.error) || 'Try again';
                     }
                 });
-                row.appendChild(b);
+                actions.appendChild(b);
             });
             wrap.appendChild(row);
         });
