@@ -3750,8 +3750,9 @@ function _rickieOff() {
     return _rickieMode() === 'off';
 }
 
-// Ask Rickie is a capability (/api/me -> capabilities.ask_rickie). Teen and
-// locked accounts do not have it: the server answers 403, and since tester
+// Ask Rickie is a capability (/api/me -> capabilities.ask_rickie). Locked,
+// unanswered-age accounts (and teens, if STREAKFIT_TEEN_CAPABILITIES leaves it
+// out) do not have it: the server answers 403, and since tester
 // round 1 (B1, 2026-12-18) the page does not offer it either. Guests and a
 // not-yet-loaded account keep the old behaviour; only an explicit false hides.
 function _askRickieAllowed() {

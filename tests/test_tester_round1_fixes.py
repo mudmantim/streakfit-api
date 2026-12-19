@@ -166,8 +166,11 @@ def test_s2_normalising_never_changes_what_is_stored(client, monkeypatch):
 
 @pytest.fixture()
 def enforce_age(monkeypatch):
+    """Age policy on, with Ask Rickie turned off for teens by the override:
+    teens have it by default since 2026-12-18, and B1 is about an account
+    WITHOUT the capability."""
     monkeypatch.setenv("STREAKFIT_AGE_POLICY", "enforce")
-    monkeypatch.delenv("STREAKFIT_TEEN_CAPABILITIES", raising=False)
+    monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "teams,team_chat,team_photos")
 
 
 def _account(band, name):

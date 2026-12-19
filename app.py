@@ -945,7 +945,7 @@ def can(user, capability, record=False):
         allowed, reason = False, "age not established"
     elif band == AGE_TEEN:
         # OWNER DECISION 3 (Tim, 2026-11-17): teams, team chat and team photos
-        # for 13-17; Ask Rickie off. Read from STREAKFIT_TEEN_CAPABILITIES,
+        # for 13-17; Ask Rickie too since 2026-12-18. Read from STREAKFIT_TEEN_CAPABILITIES,
         # which overrides the default (see _teen_capabilities).
         if capability in _teen_capabilities():
             allowed, reason = True, "teen default"
@@ -968,10 +968,18 @@ def can(user, capability, record=False):
 
 
 # OWNER DECISION 3 (Tim, 2026-11-17, decision packet section 11): a 13-17
-# account gets teams, team chat and team photos. Ask Rickie stays OFF for
-# teens until Anthropic's minor safeguards exist (child-safety prompt, AI
-# disclosure, a report button on Rickie replies) and Tim decides again.
-TEEN_DEFAULT_CAPABILITIES = frozenset({CAP_TEAMS, CAP_TEAM_CHAT, CAP_TEAM_PHOTOS})
+# account gets teams, team chat and team photos.
+# OWNER DECISION of 2026-12-18 (relayed by the coordinator after tester round
+# 1; Tim: Rickie is "just a raccoon assistant", not aimed at kids): teens get
+# Ask Rickie too. Their safeguards are the adults' (narrow topics, the
+# pre-check with its crisis reply, the 70-word server trim, the global cap)
+# plus a lower daily cap (COACH_TEEN_DAILY_LIMIT) and an age line in Rickie's
+# context. Under 13 stays in Kids mode, which has no Rickie. Still NOT built:
+# an AI disclosure on the coach panel and a report button on Rickie's replies
+# (see REVIEW_NOTES.md). STREAKFIT_TEEN_CAPABILITIES=teams,team_chat,team_photos
+# turns Ask Rickie back off for teens without a deploy.
+TEEN_DEFAULT_CAPABILITIES = frozenset({CAP_TEAMS, CAP_TEAM_CHAT, CAP_TEAM_PHOTOS,
+                                       CAP_ASK_RICKIE})
 
 # Raw values already parsed, so an unknown name is warned about once per
 # process instead of on every gated request (review B-1).
@@ -12965,11 +12973,19 @@ def _build_rickie_context(user):
                  ["- You do not know their name. Do not ask for it and do not "
                   "guess one; just talk to them without using a name."])
 
+    # Teens have Ask Rickie since 2026-12-18. Rickie is told, so the same
+    # narrow scope is kept with a teenager in mind. Only the band, never an age.
+    teen_line = (["- This person is a teenager (13 to 17). Keep everything "
+                  "suitable for a teenager, stay strictly on their exercise, "
+                  "streak and the app, and never ask how old they are."]
+                 if _age_policy_enforced() and _age_band(user) == AGE_TEEN else [])
+
     lines = [
         "What you know about this user right now. These numbers are exact — use "
         "only them. Never calculate, estimate, or invent any number about the "
         "user's progress; if the fact you need isn't here, say you're not sure.",
         *name_line,
+        *teen_line,
         f"- Current streak: {cs} day(s)",
         f"- Best streak ever: {bs} day(s)",
         f"- Total missions completed: {tm}",
@@ -16964,8 +16980,35 @@ def _coach_precheck_exempt():
 # shared limiter storage (Redis) the cap is app-wide; with memory:// storage
 # it is per worker process.
 COACH_USER_DAILY_LIMIT = "5 per day"
+# Teens (13-17) get fewer: 3 a day (owner decision 2026-12-18). A separate
+# limit that applies only to teen accounts; everyone else is exempt from it.
+COACH_TEEN_DAILY_LIMIT = "3 per day"
 COACH_GLOBAL_DAILY_CAP_DEFAULT = 200
 COACH_GLOBAL_DAILY_CAP_CEILING = 5000
+
+
+def _coach_requester_is_teen():
+    """Is the signed-in caller a teen account under the enforced age policy?
+    Runs in the limiter's before_request hook, before @jwt_required, so it
+    verifies the token itself and answers False on anything unexpected."""
+    if not _age_policy_enforced():
+        return False
+    try:
+        from flask_jwt_extended import verify_jwt_in_request
+        verify_jwt_in_request(optional=True)
+        identity = get_jwt_identity()
+        if identity is None:
+            return False
+        user = db.session.get(User, int(identity))
+    except Exception:
+        return False
+    return user is not None and _age_band(user) == AGE_TEEN
+
+
+def _coach_teen_limit_exempt():
+    """exempt_when for COACH_TEEN_DAILY_LIMIT: everyone but teens, and a
+    pre-check answer (which costs nothing) from anyone."""
+    return _coach_precheck_exempt() or not _coach_requester_is_teen()
 
 
 def _coach_global_daily_cap():
@@ -17103,6 +17146,8 @@ def _coach_reached_provider(response):
                deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
 @limiter.limit(COACH_USER_DAILY_LIMIT, key_func=user_or_ip_key,
                deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
+@limiter.limit(COACH_TEEN_DAILY_LIMIT, key_func=user_or_ip_key, scope="coach-teen",
+               deduct_when=_coach_reached_provider, exempt_when=_coach_teen_limit_exempt)
 @limiter.limit("3 per minute", key_func=user_or_ip_key)
 def coach():
     # The deadline starts here, not at the first model call, so the database

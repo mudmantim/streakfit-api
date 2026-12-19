@@ -236,8 +236,8 @@ def test_the_privacy_page_names_the_operator_and_contact_only(client, published)
 
 def test_the_privacy_page_discloses_anthropic_and_the_age_rules(client, published):
     html = client.get('/privacy').get_data(as_text=True)
-    assert 'Anthropic' in html and 'Ask Rickie is for people 18 and over' in html
-    assert 'Ask Rickie is not available to teens' in html
+    assert 'Anthropic' in html and 'Ask Rickie is for people 13 and over' in html
+    assert 'Teens can also use Ask Rickie' in html
     assert 'Kids mode' in html and 'no account' in html
     assert 'never the month or year' in html
     assert f'after {A._child_lock_retention_days()} days' in html
@@ -246,7 +246,7 @@ def test_the_privacy_page_discloses_anthropic_and_the_age_rules(client, publishe
 
 def test_the_age_rules_on_the_page_match_the_code():
     """What the page says each band may do is what can() allows."""
-    assert A.CAP_ASK_RICKIE not in A._teen_capabilities()
+    assert A.CAP_ASK_RICKIE in A._teen_capabilities()      # 2026-12-18
     assert {'teams', 'team_chat', 'team_photos'} <= set(A._teen_capabilities())
 
 

@@ -21,12 +21,39 @@ or any other law.
 4. **Parental consent is not collected.** Existing accounts that answer under
    13 are locked and deleted after 30 days (operator, or the sweeper when
    STREAKFIT_CHILD_LOCK_SWEEP=on, which is off by default).
-5. **Teens (13 to 17).** Teams, team chat and team photos; no Ask Rickie.
-   State teen-privacy and app-store rules were not reviewed.
-6. **Ask Rickie (18+).** Messages go to Anthropic. Anthropic's terms for this
-   API account (retention, training, minors) need confirming.
+5. **Teens (13 to 17).** Teams, team chat, team photos and, since Tim's
+   decision of 2026-12-18 (relayed after tester round 1), Ask Rickie. State
+   teen-privacy and app-store rules were not reviewed.
+6. **Ask Rickie (13+).** Messages go to Anthropic. Anthropic's terms for this
+   API account (retention, training) need confirming. **Anthropic's usage
+   policy requires extra safeguards when an AI feature is offered to minors**;
+   whether what is below is enough is for the reviewer and Tim to decide.
+   Safeguards in place for teens:
+   - the same narrow scope as adults (exercise, streak, motivation, how the
+     app works; no medical, diet, injury or mental-health advice);
+   - the pre-check before the model, with the fixed crisis reply for
+     self-harm phrases (widened and normalised in tester round 1), which
+     neither sends nor stores the message;
+   - the crisis protocol in the model's instructions
+     (`docs/safety/crisis-response-protocol.md`);
+   - a line telling Rickie the person is a teenager (the band only, never an
+     age) and to keep everything suitable for one;
+   - replies cut to 70 words on the server;
+   - a lower daily cap (3 a day, against 5 for adults), plus the app-wide cap;
+   - conversations deleted after 30 days, "Forget our conversations", and
+     Rickie Off;
+   - `STREAKFIT_TEEN_CAPABILITIES=teams,team_chat,team_photos` turns Ask
+     Rickie off for teens without a deploy.
+   **Not built yet:** an AI disclosure on the coach panel, a break reminder,
+   and a report button on Rickie's replies (the safeguards the 2026-11-17
+   decision named before teens could have Ask Rickie). Under 13 stays in
+   Kids mode, which has no Rickie.
 7. **The privacy page** (`pages/privacy.html`): every `TIM CHECK` comment is
    a fact the code cannot supply.
+8. **Invite codes (2026-12-18).** Only the team owner sees, shares or
+   rotates the code; codes expire after 7 days; removing a member rotates
+   it; in a team with a teen in it (or for a teen joining) a correct code
+   only creates a request the owner approves or declines.
 
 ## Where the detail is
 

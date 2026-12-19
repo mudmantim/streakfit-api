@@ -160,19 +160,12 @@ def test_unknown_age_is_refused_and_told_to_answer(client, world, provider_calls
 def test_teen_gets_the_owners_default_when_the_variable_is_unset(client, world, provider_calls,
                                                                  name):
     """Owner decision 3 (2026-11-17): teams, team chat and team photos for
-    13-17; Ask Rickie off. Fails on a67a36a, where unset denied everything."""
+    13-17; and Ask Rickie since the owner decision of 2026-12-18. Fails on
+    a67a36a, where unset denied everything."""
     _, method, path, kwargs, caps = _request(world, name)
-    before = _counts()
     resp = _call(client, world["tokens"]["teen"], method, path, kwargs)
-    if set(caps) <= {"teams", "team_chat", "team_photos"}:
-        assert _error_of(resp) not in ("capability_denied", "account_locked"), name
-    else:
-        assert resp.status_code == 403
-        body = resp.get_json()
-        assert body["error"] == "capability_denied" and body["capability"] == "ask_rickie"
-        assert body["age_required"] is False
-        assert _counts() == before
-        assert provider_calls == []
+    assert set(caps) <= {"teams", "team_chat", "team_photos", "ask_rickie"}
+    assert _error_of(resp) not in ("capability_denied", "account_locked"), name
 
 
 @pytest.mark.parametrize("name", GATED_NAMES)
@@ -240,7 +233,8 @@ def test_a_denied_coach_request_reaches_no_provider_and_stores_nothing(client, w
                         headers=auth_headers(world["tokens"]["adult"]))
     assert adult.status_code == 200 and len(provider_calls) == 1
     turns = CoachTurn.query.count()
-    for who in ("unknown", "teen", "child"):
+    # A teen has Ask Rickie since 2026-12-18; unknown and child do not.
+    for who in ("unknown", "child"):
         r = client.post("/api/coach", json={"message": "my name and school are..."},
                         headers=auth_headers(world["tokens"][who]))
         assert r.status_code == 403
@@ -439,10 +433,10 @@ def test_band_boundaries_err_towards_younger(month, year, band):
 
 
 def test_teen_policy_parsing(monkeypatch):
-    default = {"teams", "team_chat", "team_photos"}
+    # Owner decision 3, plus Ask Rickie for teens (owner decision 2026-12-18).
+    default = {"teams", "team_chat", "team_photos", "ask_rickie"}
     monkeypatch.delenv("STREAKFIT_TEEN_CAPABILITIES", raising=False)
-    assert appmod._teen_capabilities() == default          # owner decision 3
-    assert "ask_rickie" not in appmod._teen_capabilities()
+    assert appmod._teen_capabilities() == default
     monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "  ")
     assert appmod._teen_capabilities() == default
     monkeypatch.setenv("STREAKFIT_TEEN_CAPABILITIES", "none")
