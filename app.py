@@ -3900,12 +3900,40 @@ def frontend():
 
 _PRIVACY_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pages', 'privacy.html')
 
-# Owner decision of 2026-12-18 ("write it"), replacing decision #5 of
-# 2026-11-14: the privacy policy is written and published BY DEFAULT, linked
-# from sign-up and Settings. STREAKFIT_PRIVACY_PAGE_PUBLISHED=0 (exactly '0')
-# is the off switch and restores the old 404; tests flip app.config directly.
+# What Ask Rickie sends to Anthropic, in ONE place: the privacy page
+# ($anthropic_shared) and the data export (shared_with.anthropic) both use it,
+# so they cannot disagree again (tester round 1, S6). It names the username
+# fallback _safe_display_name really uses (S7): with no display name set, a
+# username that reads like a name is what Rickie is told to call you.
+ANTHROPIC_SHARED_TEXT = (
+    "receives your Ask Rickie message, up to {turns} of your earlier messages "
+    "and Rickie's replies, your display name (or, if you have not set one, "
+    "your username when it reads like a name), your streak, mission and level "
+    "numbers, your Rickie preference tags (picked from a fixed list, never your "
+    "own words), and the day's tip if you asked about it, so it can write "
+    "Rickie's reply. Anthropic handles this under its own commercial terms.")
+
+
+def _anthropic_shared_text():
+    return ANTHROPIC_SHARED_TEXT.format(turns=_COACH_MEMORY_WINDOW)
+
+# Owner decision of 2026-12-18 ("write it"): the privacy policy is written and
+# linked from sign-up and Settings once published. Tester round 1 (B2,
+# 2026-12-18) put it back to UNPUBLISHED BY DEFAULT until Tim resolves the
+# TIM CHECK items in pages/privacy.html (placeholder effective date, backup
+# window, providers, Anthropic terms, locked-account deletion). Off unless the
+# environment says exactly '1'; off, /privacy is the same 404 as an unknown
+# path and no page links to it. Tests flip app.config directly.
 app.config['PRIVACY_PAGE_PUBLISHED'] = (
-    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED', '1').strip() != '0')
+    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED', '').strip() == '1')
+
+# HTML comments are notes for the owner (the TIM CHECK items among them), not
+# part of the policy: they are removed from the page as served (B2).
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+
+def _strip_html_comments(html):
+    return _HTML_COMMENT.sub('', html)
 
 # Placeholder in static/index.html -> the link it becomes once published.
 _PRIVACY_LINKS = {
@@ -3930,11 +3958,12 @@ def _privacy_page_published():
 
 @app.route('/privacy')
 def privacy_page():
-    """How StreakFit handles data: the published privacy policy (2026-12-18).
+    """How StreakFit handles data: the privacy policy (2026-12-18).
 
-    Published by default. With PRIVACY_PAGE_PUBLISHED off this is abort(404),
-    the same JSON 404 as any path that does not exist, and
-    _render_index_html leaves the sign-up and Settings links out.
+    Unpublished by default (B2). With PRIVACY_PAGE_PUBLISHED off this is
+    abort(404), the same JSON 404 as any path that does not exist, and
+    _render_index_html leaves the sign-up and Settings links out. Served
+    without its HTML comments.
 
     Once published: signed out, static, linked from sign-up and Settings. The
     retention numbers are filled from the same constants the code enforces,
@@ -3953,8 +3982,9 @@ def privacy_page():
             evidence_text_days=EVIDENCE_RETENTION_DAYS_AFTER_CLOSURE,
             evidence_photo_days=PHOTO_EVIDENCE_MAX_AGE_DAYS,
             child_lock_days=_child_lock_retention_days(),
+            anthropic_shared=_anthropic_shared_text(),
         )
-    resp = app.make_response(html)
+    resp = app.make_response(_strip_html_comments(html))
     resp.headers['Content-Type'] = 'text/html; charset=utf-8'
     resp.headers['Cache-Control'] = 'no-cache'
     return resp
@@ -6546,12 +6576,12 @@ def export_my_data():
                        "searched or used to answer anything, and nobody reads "
                        "them except to restore the service after a failure.",
         },
+        # The same words as the privacy page (ANTHROPIC_SHARED_TEXT, S6).
         "shared_with": {
-            "anthropic": "Your Ask Rickie messages, Rickie's replies from the last "
-                         "%d turns, your username, and your streak and level "
-                         "numbers are sent to Anthropic to generate each reply. "
-                         "Nothing else in this file is sent anywhere."
-                         % _COACH_MEMORY_WINDOW,
+            "anthropic": "Anthropic (our AI provider) " + _anthropic_shared_text(),
+            "open_meteo": ("Open-Meteo receives a city name, only when you ask "
+                           "Rickie about the weather and name one."),
+            "everything_else": "Nothing else in this file is sent anywhere.",
         },
         "not_collected": [
             "email address", "real name", "phone number", "date of birth",
@@ -6600,7 +6630,107 @@ def export_my_data():
         "teams_joined": db.session.execute(
             db.select(db.func.count(TeamMembership.id))
             .where(TeamMembership.user_id == user_id)).scalar() or 0,
+        **_export_more(user, user_id),
     }), 200
+
+
+def _export_more(user, user_id):
+    """The rest of what is stored about you (tester round 1, S6): the export
+    left out team messages, the display name, side quests, blocks, reports
+    and appeals, filter unlocks and the Memory Book.
+
+    Only what is YOURS and what you could already see in the app: reports
+    you filed (never reports about you, which the reported person is never
+    told of), your own appeals, and the people you blocked by the same
+    peer-safe name the block list shows.
+    """
+    memberships = db.session.execute(
+        db.select(TeamMembership.team_id, Team.name, TeamMembership.joined_at)
+        .join(Team, Team.id == TeamMembership.team_id)
+        .where(TeamMembership.user_id == user_id)
+        .order_by(TeamMembership.joined_at.asc())
+    ).all()
+    messages = db.session.execute(
+        db.select(TeamMessage.public_id, TeamMessage.team_id, TeamMessage.body,
+                  TeamMessage.photo_id, TeamMessage.challenge_id, TeamMessage.created_at)
+        .where(TeamMessage.sender_user_id == user_id, TeamMessage.sender_type == 'user')
+        .order_by(TeamMessage.created_at.asc())
+    ).all()
+    blocks = db.session.execute(
+        db.select(UserBlock).where(UserBlock.blocker_user_id == user_id)
+        .order_by(UserBlock.created_at.asc())
+    ).scalars().all()
+    block_names = _peer_names_for_ids(b.blocked_user_id for b in blocks)
+    reports = db.session.execute(
+        db.select(Report).where(Report.reporter_user_id == user_id)
+        .order_by(Report.created_at.asc())
+    ).scalars().all()
+    appeals = db.session.execute(
+        db.select(Appeal).where(Appeal.user_id == user_id)
+        .order_by(Appeal.created_at.asc())
+    ).scalars().all()
+    challenges_created = db.session.execute(
+        db.select(TeamChallenge.public_id, TeamChallenge.team_id,
+                  TeamChallenge.preset_key, TeamChallenge.created_at)
+        .where(TeamChallenge.created_by_user_id == user_id)
+        .order_by(TeamChallenge.created_at.asc())
+    ).all()
+    challenges_done = db.session.execute(
+        db.select(TeamChallenge.public_id, TeamChallengeCompletion.completed_at)
+        .join(TeamChallenge, TeamChallenge.id == TeamChallengeCompletion.challenge_id)
+        .where(TeamChallengeCompletion.user_id == user_id)
+        .order_by(TeamChallengeCompletion.completed_at.asc())
+    ).all()
+    side_quests = db.session.execute(
+        db.select(Challenge).where(Challenge.user_id == user_id)
+        .order_by(Challenge.created_at.asc())
+    ).scalars().all()
+    unlocks = db.session.execute(
+        db.select(UserFilterUnlock).where(UserFilterUnlock.user_id == user_id)
+        .order_by(UserFilterUnlock.unlocked_at.asc())
+    ).scalars().all()
+
+    def _iso(v):
+        return v.isoformat() if v else None
+
+    return {
+        "display_name": user.display_name,
+        "teams": [{"team_id": t, "name": n, "joined_at": _iso(j)}
+                  for t, n, j in memberships],
+        "team_messages": [
+            {"id": pid, "team_id": t, "text": b, "photo": ph is not None,
+             "challenge": ch is not None, "sent_at": _iso(ca)}
+            for pid, t, b, ph, ch, ca in messages],
+        "team_challenges_created": [
+            {"id": pid, "team_id": t, "preset": k, "created_at": _iso(ca)}
+            for pid, t, k, ca in challenges_created],
+        "team_challenges_completed": [
+            {"id": pid, "completed_at": _iso(ca)} for pid, ca in challenges_done],
+        "side_quests": [
+            {"id": c.id, "title": c.title, "current_streak": c.current_streak,
+             "longest_streak": c.longest_streak, "last_check_in": _iso(c.last_check_in),
+             "created_at": _iso(c.created_at)} for c in side_quests],
+        "filter_unlocks": [
+            {"filter": u.filter_key, "acorns_spent": u.acorns_spent,
+             "unlocked_at": _iso(u.unlocked_at)} for u in unlocks],
+        "blocks": [
+            {"name": block_names.get(b.blocked_user_id) or "Member",
+             "blocked_at": _iso(b.created_at)} for b in blocks],
+        "reports_filed": [
+            {"id": r.public_id, "category": r.category, "about": r.subject_type,
+             "note": r.note, "status": r.status, "filed_at": _iso(r.created_at),
+             "reviewed_at": _iso(r.reviewed_at)} for r in reports],
+        "appeals": [_serialize_appeal(a) for a in appeals],
+        "memory_book": _memory_book_payload(),
+    }
+
+
+def _memory_book_payload():
+    """What GET /api/memory-book shows this person, for the export."""
+    resp = get_memory_book()
+    if isinstance(resp, tuple):
+        resp = resp[0]
+    return resp.get_json()
 
 
 @app.route('/api/memory-book', methods=['GET'])

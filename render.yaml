@@ -97,6 +97,14 @@ services:
       # photo evidence in a real report.
       - key: STREAKFIT_EVIDENCE_KEY       # 🔒
         sync: false
+      # Locked under-13 accounts: the privacy page promises they are deleted
+      # after STREAKFIT_CHILD_LOCK_RETENTION_DAYS (default 30). The hourly
+      # sweeper (STREAKFIT_RETENTION_SWEEPER=1 on the start command) deletes
+      # them only when this is exactly "on"; unset it does nothing (tester
+      # round 1, B2). Mirror this in the dashboard: Render does not read this
+      # file for the live service.
+      - key: STREAKFIT_CHILD_LOCK_SWEEP
+        value: "on"
       # Optional: uncomment and point at a Redis instance to make rate limits shared
       # across workers/instances instead of the per-worker `memory://` default.
       # - key: RATELIMIT_STORAGE_URI

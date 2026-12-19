@@ -242,7 +242,12 @@ def test_decision_pending_the_export_still_lists_a_photo_kept_for_review(fk_clie
     b = c.get('/api/me/data', headers=auth_headers(kept['otok'])).get_json()
     differs = sorted(k for k in set(a) | set(b)
                      if _normalise(repr(a.get(k)), deleted) != _normalise(repr(b.get(k)), kept))
-    assert differs == ['photos_shared'], differs
+    # Tester round 1 (S6) made the export complete: the photo kept for the
+    # review also shows in the person's team messages, challenges and Memory
+    # Book counts -- the same residual, through the same kept team.
+    assert 'photos_shared' in differs, differs
+    assert set(differs) <= {'photos_shared', 'team_messages', 'team_challenges_created',
+                            'memory_book'}, differs
     assert a['photos_shared'] == [] and len(b['photos_shared']) == 1
 
 

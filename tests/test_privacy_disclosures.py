@@ -98,30 +98,36 @@ def test_the_delete_screen_discloses_what_stays_and_what_happens_to_teams():
     assert 'Hand over the team' not in body
 
 
-# ── The privacy page: published by default (owner decision 2026-12-18) ────
+# ── The privacy page: unpublished by default until Tim resolves the TIM
+#    CHECK items (tester round 1, B2, 2026-12-18) ─────────────────────────────
 
 @pytest.fixture()
 def published(app):
-    """The default: the page is published."""
+    """STREAKFIT_PRIVACY_PAGE_PUBLISHED=1: the page is published."""
+    before = app.config['PRIVACY_PAGE_PUBLISHED']
     app.config['PRIVACY_PAGE_PUBLISHED'] = True
-    yield
+    try:
+        yield
+    finally:
+        app.config['PRIVACY_PAGE_PUBLISHED'] = before
 
 
 @pytest.fixture()
 def unpublished(app):
-    """The off switch (STREAKFIT_PRIVACY_PAGE_PUBLISHED=0)."""
+    """The default (STREAKFIT_PRIVACY_PAGE_PUBLISHED unset)."""
+    before = app.config['PRIVACY_PAGE_PUBLISHED']
     app.config['PRIVACY_PAGE_PUBLISHED'] = False
     try:
         yield
     finally:
-        app.config['PRIVACY_PAGE_PUBLISHED'] = True
+        app.config['PRIVACY_PAGE_PUBLISHED'] = before
 
 
-def test_the_privacy_page_is_published_unless_the_environment_says_exactly_0():
-    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is True
+def test_the_privacy_page_is_unpublished_unless_the_environment_says_exactly_1():
+    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is False
     src = (ROOT / 'app.py').read_text(encoding='utf-8')
     assert ("app.config['PRIVACY_PAGE_PUBLISHED'] = (\n"
-            "    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED', '1').strip() != '0')") in src
+            "    os.environ.get('STREAKFIT_PRIVACY_PAGE_PUBLISHED', '').strip() == '1')") in src
 
 
 UNPUBLISHED_PATHS = ['/privacy', '/privacy/', '/privacy?x=1', '/privacy.html',
@@ -210,7 +216,10 @@ def test_the_privacy_page_invents_no_legal_facts(client, published):
     """Facts the code cannot supply are TIM CHECK comments, never filled in;
     and the page claims no law it complies with."""
     html = client.get('/privacy').get_data(as_text=True)
-    assert html.count('<!-- TIM CHECK:') >= 4
+    # The TIM CHECK comments stay in the source for Tim; the served page has
+    # none (tester round 1, B2).
+    src = (ROOT / 'pages' / 'privacy.html').read_text(encoding='utf-8')
+    assert src.count('<!-- TIM CHECK:') >= 4
     assert 'COPPA' not in html and 'GDPR' not in html and 'complian' not in html.lower()
 
 
@@ -325,9 +334,35 @@ def test_round8_the_privacy_draft_describes_ownerless_teams(client, published):
         assert stale not in html
 
 
-def test_round8_the_privacy_page_is_published_by_default(client):
-    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is True
-    assert client.get('/privacy').status_code == 200
+def test_round1_the_privacy_page_is_unpublished_by_default(client):
+    """B2: back to unpublished until the TIM CHECK items are resolved."""
+    assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is False
+    assert client.get('/privacy').status_code == 404
+    html = client.get('/').get_data(as_text=True)
+    assert 'href="/privacy"' not in html
+
+
+def test_round1_the_served_page_has_no_html_comments(client, published):
+    """B2: the TIM CHECK notes stay in the source for Tim, never in the page."""
+    src = (ROOT / 'pages' / 'privacy.html').read_text(encoding='utf-8')
+    assert 'TIM CHECK' in src            # left for Tim to resolve
+    body = client.get('/privacy').get_data(as_text=True)
+    assert '<!--' not in body and '-->' not in body
+    assert 'TIM CHECK' not in body
+    assert '<h1' in body                 # the policy itself is still there
+
+
+def test_round1_render_yaml_turns_the_locked_account_sweep_on(monkeypatch):
+    """B2: the page promises locked under-13 accounts are deleted after N
+    days; the sweeper does that only with STREAKFIT_CHILD_LOCK_SWEEP=on, on
+    the web service whose start command runs the sweeper."""
+    text = (ROOT / 'render.yaml').read_text(encoding='utf-8')
+    web = text[text.index('  - type: web'):text.index('  - type: cron')]
+    assert 'STREAKFIT_RETENTION_SWEEPER=1 gunicorn' in web
+    assert ('      - key: STREAKFIT_CHILD_LOCK_SWEEP\n'
+            '        value: "on"\n') in web
+    monkeypatch.setenv('STREAKFIT_CHILD_LOCK_SWEEP', 'on')
+    assert A._child_lock_sweep_mode() == A.CHILD_LOCK_SWEEP_ON
 
 
 def test_round8_the_hand_over_help_text_states_the_rule():
