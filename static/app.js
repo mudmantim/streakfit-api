@@ -3750,6 +3750,15 @@ function _rickieOff() {
     return _rickieMode() === 'off';
 }
 
+// Ask Rickie is a capability (/api/me -> capabilities.ask_rickie). Teen and
+// locked accounts do not have it: the server answers 403, and since tester
+// round 1 (B1, 2026-12-18) the page does not offer it either. Guests and a
+// not-yet-loaded account keep the old behaviour; only an explicit false hides.
+function _askRickieAllowed() {
+    if (isGuest || !currentUser || !currentUser.capabilities) return true;
+    return currentUser.capabilities.ask_rickie !== false;
+}
+
 // Every place that already had a plain, "just the facts" wording for Minimal
 // uses the same wording for Off.
 function _rickieNeutral() {
@@ -3764,6 +3773,9 @@ function _rickieNeutral() {
 function _syncRickiePresence() {
     var off = _rickieOff();
     document.body.classList.toggle('rickie-off', off);
+    var noCoach = !_askRickieAllowed();
+    document.body.classList.toggle('no-ask-rickie', noCoach);
+    if (noCoach && _coachPanel) _coachPanel.hidden = true;
     if (!off) return;
     // Anything of his already on screen goes too: switching to Off from the
     // settings menu must not leave an open coach panel or a queued toast.
@@ -4749,7 +4761,7 @@ function setGuestUI(guest) {
     if (sideQuests) sideQuests.hidden = guest;
 
     var coachBtn = document.getElementById('coach-ask-btn');
-    if (coachBtn) coachBtn.hidden = guest;
+    if (coachBtn) coachBtn.hidden = guest || !_askRickieAllowed();
 
     var logoutBtn = document.getElementById('btn-logout');
     if (logoutBtn) {
@@ -5828,7 +5840,7 @@ function renderInsightCard(insight) {
     }
 
     // "Tell me more" opens Ask Rickie, which Off does not have.
-    if (!isGuest && !off && (insight.type === 'fact' || insight.type === 'movement'
+    if (!isGuest && !off && _askRickieAllowed() && (insight.type === 'fact' || insight.type === 'movement'
                              || insight.type === 'experiment')) {
         var tellMore = document.createElement('button');
         tellMore.className = 'insight-tell-more';
@@ -8722,6 +8734,7 @@ function openCoach(context) {
     // No entry point is shown under Off; this covers any that is missed, and
     // the server refuses the question anyway (409 rickie_off).
     if (_rickieOff()) return;
+    if (!_askRickieAllowed()) return;   // no capability (B1)
     if (!_coachPanel) {
         _coachPanel = document.createElement('section');
         _coachPanel.className = 'card coach-panel';
@@ -8842,6 +8855,15 @@ function openCoach(context) {
 // not something you owe attention to.
 var _coachOpenerShown = false;
 
+// "How do I do a Squat properly?" read "do a Arm Circles" for a plural or a
+// vowel (tester round 1, N2). A plural move name takes no article; a single
+// one takes "an" before a vowel sound.
+function _howDoIDo(name) {
+    var plural = /s$/i.test(name) && !/ss$/i.test(name);
+    var article = plural ? '' : (/^[aeiou]/i.test(name) ? 'an ' : 'a ');
+    return 'How do I do ' + article + name + ' properly?';
+}
+
 function _coachStarters() {
     var starters = [
         'Help me stay motivated today',
@@ -8852,7 +8874,7 @@ function _coachStarters() {
     // about the thing they are about to do.
     var next = document.querySelector('.daily-exercise-row.is-next .daily-exercise-name');
     if (next && next.textContent.trim()) {
-        starters[0] = 'How do I do a ' + next.textContent.trim() + ' properly?';
+        starters[0] = _howDoIDo(next.textContent.trim());
     }
     return starters;
 }
@@ -8915,7 +8937,12 @@ async function _sendCoachMessage(message, context) {
     } else if (result.status === 403 && result.data && result.data.message) {
         _appendCoachMsg('coach', result.data.message);
     } else if (result.status === 429) {
-        _appendCoachMsg('coach', 'You’ve reached today’s question limit — come back tomorrow.');
+        // Only a daily cap means tomorrow; the per-minute throttle (N3) is
+        // over in a minute. The server names the window that was hit.
+        var win = result.data && result.data.window;
+        _appendCoachMsg('coach', (win === 'day' || !win)
+            ? 'You’ve reached today’s question limit — come back tomorrow.'
+            : 'That’s a lot of questions at once. Give it a minute, then try again.');
     } else if (result.status !== 200) {
         _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
     } else {

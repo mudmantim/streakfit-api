@@ -127,13 +127,25 @@ Stated plainly so nobody reads this document as more than it is:
   says "emergency services in your country". Shipping specific helpline
   numbers requires knowing the user's country, which the product deliberately
   does not collect.
-- **No human escalation path.** Nothing routes a disclosure to a person at
-  StreakFit. There is no moderation or on-call function, and inventing one
-  that nobody staffs would be worse than not having it.
-- **No age-appropriate variation.** Rickie does not know how old anybody is,
-  because the product has no age model yet. The instructions are written to be
-  safe for a nine-year-old and acceptable for an adult, which is a compromise
-  that a real age band would remove.
+- **No human escalation path.** Nothing routes an Ask Rickie disclosure to a
+  person at StreakFit. The moderation queue (reports about team content) is
+  reviewed by the operator, but Ask Rickie messages never enter it, and there
+  is no on-call function; inventing one that nobody staffs would be worse
+  than not having it.
+- **Age bands, not age-appropriate wording.** Since the age question
+  (2026-11/12), accounts carry an age band and Ask Rickie is for adults only:
+  teen and locked under-13 accounts do not have it, and the page does not
+  offer it to them. A crisis message from such an account still gets the
+  same fixed crisis reply from the pre-check rather than a refusal (tester
+  round 1, B1, 2026-12-18); so does a crisis message too long for Ask Rickie.
+  The model's instructions are still one set, written to be safe for a
+  nine-year-old and acceptable for an adult.
+- **The pre-check is still keyword matching** (section 7). Tester round 1
+  (2026-12-18) widened its crisis phrases (for example "kms", "unalive",
+  "I wish I was dead", "nobody would miss me") and matches a normalised copy
+  of the message (full-width letters, letter-for-digit spellings such as
+  "k1ll"). It will still miss phrasings; those go to the instructed model,
+  which remains the mechanism.
 
 ## 9. External requirements, cited not claimed
 

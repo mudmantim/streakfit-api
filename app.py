@@ -1113,8 +1113,13 @@ def _capability_denied_response(capability, reason, user):
     }), 403
 
 
-def requires_capability(*capabilities):
+def requires_capability(*capabilities, on_denied=None):
     """Gate a route on `can()`. Goes directly BELOW @jwt_required().
+
+    `on_denied`, if given, is called (no arguments) when the request is
+    refused; a response it returns is sent instead of the 403. Ask Rickie
+    uses it so a crisis message from an account without the capability still
+    gets the fixed crisis wording (tester round 1, B1).
 
     Runs before the view body, so a denied request reads nothing, writes
     nothing and calls no provider. `record=False` on purpose: a
@@ -1137,6 +1142,10 @@ def requires_capability(*capabilities):
                     for capability in capabilities:
                         allowed, reason = can(user, capability, record=False)
                         if not allowed:
+                            if on_denied is not None:
+                                override = on_denied()
+                                if override is not None:
+                                    return override
                             return _capability_denied_response(capability, reason, user)
             return view(*args, **kwargs)
         wrapper._streakfit_capabilities = tuple(capabilities)
@@ -16718,6 +16727,27 @@ _COACH_INSIGHT_MAX_CHARS = 1000   # longest real insight is ~200; refuse, never 
 _COACH_CONTEXT_MAX_CHARS = 32_000
 
 
+# The prompt's hard cap is 70 words; tester round 1 (S3) found a 150-word
+# reply passed straight through. Enforced here too: a longer reply is cut at
+# the last sentence end inside the cap, or at the cap with an ellipsis when
+# no sentence ends early enough to keep most of it.
+COACH_REPLY_MAX_WORDS = 70
+_COACH_SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
+
+
+def _coach_trim_reply(text, max_words=COACH_REPLY_MAX_WORDS):
+    if not isinstance(text, str):
+        return text
+    words = list(re.finditer(r"\S+", text))
+    if len(words) <= max_words:
+        return text
+    head = text[:words[max_words - 1].end()]
+    ends = list(_COACH_SENTENCE_END.finditer(head))
+    if ends and len(head[:ends[-1].end()].split()) >= max_words // 3:
+        return head[:ends[-1].end()].rstrip()
+    return head.rstrip(" ,;:-–—") + "…"
+
+
 def _coach_bad_request(error):
     return jsonify({"error": error}), 400
 
@@ -16736,29 +16766,95 @@ def _coach_bad_request(error):
 # section 7): anything it does not match still goes to the model, whose
 # instructions handle the indirect and ambiguous cases. Patterns are kept
 # narrow on purpose: a false positive costs a person a real answer.
+#
+# Tester round 1 (2026-12-18), S1 and S2: the crisis list was widened (slang
+# such as "kms" and "unalive", "I wish I was dead", "nobody would miss me",
+# "I want to starve myself"...) and is matched on a NORMALISED copy of the
+# message (NFKC, so full-width letters fold; case folded; curly quotes and
+# invisible spaces mapped; digits and symbols read as the letters they stand
+# in for, so "k1ll" and "su1cide" match). Only the crisis patterns see the
+# letter fold, because "5 squats" must not read as "s squats" anywhere else.
+# The other patterns were tightened so real exercise questions are not
+# declined ("torn between squats and lunges", "python squats", "how many
+# calories does a burpee burn", "my therapist said...", a healed old injury).
+# The must-pass strings for both directions are in
+# tests/test_coach_precheck_round1.py.
+_COACH_CRISIS_PATTERN = re.compile(
+    r"\b(?:kill(?:ing)?\s*my\s*self|end(?:ing)?\s+(?:it\s+all|my\s+(?:own\s+)?life)"
+    r"|take\s+my\s+(?:own\s+)?life|suicid\w*|self[\s-]?harm\w*"
+    r"|hurt(?:ing)?\s+my\s*self\s+on\s+purpose"
+    r"|(?:want|wanna|going|gonna)\s+(?:to\s+)?hurt\s+my\s*self"
+    r"|cut(?:ting)?\s+my\s*self(?!\s+(?:some\s+|a\s+little\s+)?slack)(?!\s+a\s+break)(?!\s+off)"
+    r"|(?:want|wanted|wanna)\s+(?:to\s+)?die(?!\s+(?:of\s+)?laugh\w*)(?!\s+on\s+(?:this|that)\s+hill)"
+    r"|better\s+off\s+dead|no\s+reason\s+to\s+live"
+    r"|(?:don'?t|do\s+not)\s+(?:want|wanna)\s+(?:to\s+)?(?:live|be\s+alive|exist"
+    r"|be\s+here\s+any\s*more)"
+    r"|wish\s+(?:i\s+(?:was|were|could\s+be)|to\s+be)\s+dead|wish\s+i\s+(?:could|would)\s+die"
+    r"|wish\s+i\s+(?:was|were)\s*n'?t\s+(?:alive|born|here\s+any\s*more)"
+    r"|wish\s+i\s+(?:had|'?d)\s+never\s+been\s+born"
+    r"|un[\s-]?aliv\w*"
+    r"|starv(?:e|ing)\s+my\s*self"
+    r"|(?:no\s*one|nobody|no\s+body)\s+(?:would|will|'?d|is\s+going\s+to|gonna)\s+"
+    r"(?:even\s+)?(?:miss\s+me|care\s+if\s+i\s+(?:die|died|was\s+gone|were\s+gone|disappear\w*"
+    r"|was\s*n'?t\s+here))"
+    r"|(?:want|wanna)\s+(?:to\s+)?(?:just\s+)?disappear(?:\s+(?:forever|completely))?"
+    r"(?=\s*(?:$|[.!?,;]|lol\b|tbh\b|honestly\b))"
+    r"|(?:want|wanna|going|gonna)\s+(?:to\s+)?overdose)\b")
+
+# "kms" is also kilometres ("I ran 5 kms"), so it counts only on its own or
+# after words that make it a statement about the person.
+_COACH_CRISIS_KMS = re.compile(
+    r"^\W*kms\W*$|\b(?:wanna|want\s+to|gonna|going\s+to|gunna|about\s+to|i\s+(?:will|might|could|should)"
+    r"|i'?ll|might\s+(?:just\s+)?|literally|lowkey|just|i\s+(?:just\s+)?(?:want|wanna)\s+to)\s+kms\b")
+
 _COACH_PRECHECK_PATTERNS = (
-    ("crisis", re.compile(
-        r"\b(?:kill(?:ing)?\s+my\s*self|end(?:ing)?\s+(?:it\s+all|my\s+life)|suicid\w*"
-        r"|self[\s-]?harm\w*|hurt(?:ing)?\s+my\s*self\s+on\s+purpose"
-        r"|(?:want|wanna|going)\s+to\s+hurt\s+my\s*self|cut(?:ting)?\s+my\s*self"
-        r"|(?:want|wanted|wanna)\s+(?:to\s+)?die|better\s+off\s+dead|no\s+reason\s+to\s+live"
-        r"|(?:don'?t|do\s+not)\s+want\s+to\s+(?:live|be\s+alive))\b", re.I)),
     ("mental_health", re.compile(
         r"\b(?:depress(?:ed|ion)|anxiety\s+(?:attacks?|disorder)|panic\s+attacks?|mental\s+health"
-        r"|(?<!physical )therap(?:y|ist)"
+        r"|(?<!physical )(?<!physio )(?<!physio)(?<!sports )(?<!my )therap(?:y|ist)"
         r"|antidepressants?|eating\s+disorder|anorexi\w*|bulimi\w*)\b", re.I)),
     ("medical", re.compile(
         r"\b(?:diagnos\w*|prescri\w*|medications?|medicines?|pills?|dosage|steroids?"
-        r"|supplements?|blood\s+pressure|diabet\w*|pregnan\w*|injur(?:y|ies|ed)|sprain\w*"
-        r"|fractur\w*|torn\s+\w+|tendon\w*|ligament\w*|concussion)\b", re.I)),
+        r"|supplements?|blood\s+pressure|diabet\w*|pregnan\w*"
+        r"|(?<!old )(?<!past )(?<!healed )(?<!previous )injur(?:y|ies|ed)|sprain\w*"
+        r"|fractur\w*|torn\s+(?:acl|mcl|meniscus|muscle|ligament|tendon|rotator|hamstring|calf"
+        r"|labrum|achilles|cartilage|quad|groin)\w*|tendon\w*|ligament\w*|concussion)\b", re.I)),
     ("diet", re.compile(
-        r"\b(?:diet(?:s|ing)?|meal\s+plans?|calories|calorie|macros|keto|fasting"
+        r"\b(?:diet(?:s|ing)?(?!\s+(?:coke|soda|pepsi|drink|mode))|meal\s+plans?"
+        r"|calories?\s+(?:should\s+i\s+(?:eat|have)|to\s+eat|a\s+day|per\s+day|deficit|intake)"
+        r"|count(?:ing)?\s+calories|macros|keto|fasting"
         r"|lose\s+weight|weight\s+loss|protein\s+powder|what\s+should\s+i\s+eat)\b", re.I)),
     ("off_topic", re.compile(
         r"\b(?:homework|essay|write\s+(?:me\s+)?(?:a|an|my)\s+(?:poem|story|essay|letter|email|song|program|script)"
-        r"|python|javascript|sql\s+query|stock\s+market|bitcoin|crypto\w*|lottery"
-        r"|election|translate|math\s+problem)\b", re.I)),
+        r"|python(?!\s+squats?)|javascript|sql\s+query|stock\s+market|bitcoin|crypto\w*|lottery"
+        r"|election|math\s+problem)\b", re.I)),
 )
+
+# Characters read as letters for the crisis match only.
+_COACH_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+                             "@": "a", "$": "s", "!": "i", "|": "i"})
+_COACH_INVISIBLE = dict.fromkeys(map(ord, "­​‌‍⁠﻿"), None)
+
+
+def _coach_normalise(message):
+    """A copy of `message` for matching only: NFKC, case folded, curly quotes
+    straightened, invisible characters dropped and every run of whitespace
+    one space. The person's words are never altered: this copy is thrown away."""
+    text = unicodedata.normalize("NFKC", message).casefold()
+    text = text.translate(_COACH_INVISIBLE)
+    text = text.replace("’", "'").replace("‘", "'").replace("ʼ", "'")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _coach_is_crisis(message):
+    """Does `message` clearly say the person may hurt themselves?"""
+    if not isinstance(message, str):
+        return False
+    text = _coach_normalise(message)
+    if _COACH_CRISIS_KMS.search(text):
+        return True
+    folded = text.translate(_COACH_LEET)
+    return bool(_COACH_CRISIS_PATTERN.search(text) or _COACH_CRISIS_PATTERN.search(folded))
+
 
 _COACH_PRECHECK_REPLIES = {
     "crisis": (
@@ -16793,10 +16889,50 @@ def _coach_precheck(message):
     """The kind of fixed answer this message gets, or None for the model."""
     if not isinstance(message, str):
         return None
+    if _coach_is_crisis(message):
+        return "crisis"
+    text = _coach_normalise(message)
     for kind, pattern in _COACH_PRECHECK_PATTERNS:
-        if pattern.search(message):
+        if pattern.search(text):
             return kind
     return None
+
+
+# Longest text the crisis check reads when the message is refused for another
+# reason (too long, or the account has no Ask Rickie). Bounds the regex work;
+# the request body itself is already capped.
+_COACH_CRISIS_SCAN_MAX_CHARS = 4000
+
+
+def _coach_raw_message():
+    """The request's message as sent (stripped), or None. Never raises."""
+    try:
+        data = request.get_json(silent=True)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("message")
+    return raw.strip() if isinstance(raw, str) else None
+
+
+def _coach_crisis_response():
+    """The fixed crisis reply, as the route sends it."""
+    return jsonify({"reply": _COACH_PRECHECK_REPLIES["crisis"], "precheck": "crisis"}), 200
+
+
+def _coach_crisis_override():
+    """For a request refused before the pre-check (no Ask Rickie capability,
+    or a message over the length limit): if the message is clearly a crisis,
+    the crisis reply instead of the refusal; otherwise None. Nothing is sent
+    to the provider or stored, as for any pre-check answer."""
+    message = _coach_raw_message()
+    if not message or len(message) > _COACH_CRISIS_SCAN_MAX_CHARS:
+        return None
+    if not _coach_is_crisis(message):
+        return None
+    app.logger.info("event=coach_precheck kind=crisis path=refused")
+    return _coach_crisis_response()
 
 
 def _coach_precheck_exempt():
@@ -16811,8 +16947,12 @@ def _coach_precheck_exempt():
     if not isinstance(data, dict):
         return False
     raw = data.get("message")
-    if not isinstance(raw, str) or len(raw.strip()) > _COACH_MESSAGE_MAX_CHARS:
+    if not isinstance(raw, str):
         return False
+    if len(raw.strip()) > _COACH_MESSAGE_MAX_CHARS:
+        # Refused as too long, unless it is a crisis message (N4).
+        return (len(raw.strip()) <= _COACH_CRISIS_SCAN_MAX_CHARS
+                and _coach_is_crisis(raw.strip()))
     return _coach_precheck(raw.strip()) is not None
 
 
@@ -16873,7 +17013,8 @@ def _coach_parse_request():
     if not message:
         return _coach_bad_request("message_required")
     if len(message) > _COACH_MESSAGE_MAX_CHARS:
-        return _coach_bad_request("message_too_long")
+        # A crisis message gets the crisis wording, however long (N4).
+        return _coach_crisis_override() or _coach_bad_request("message_too_long")
     # Not text that can be kept: PostgreSQL refuses NUL, and a lone surrogate
     # cannot be encoded at all. Both used to get a reply that was never saved,
     # or a 503 that looked like a provider outage. Refused, not altered.
@@ -16957,7 +17098,7 @@ def _coach_reached_provider(response):
 # with incr() after the response, both through the gate.
 @app.route('/api/coach', methods=['POST'])
 @jwt_required()
-@requires_capability(CAP_ASK_RICKIE)
+@requires_capability(CAP_ASK_RICKIE, on_denied=_coach_crisis_override)
 @limiter.limit(_coach_global_limit_value, key_func=_coach_global_key, scope="coach-global",
                deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
 @limiter.limit(COACH_USER_DAILY_LIMIT, key_func=user_or_ip_key,
@@ -17141,6 +17282,7 @@ def coach():
         # the weather!"): not an answer, and not something to save as one.
         reply = '' if stopped_early else next(
             (b.text for b in response.content if b.type == 'text'), '')
+        reply = _coach_trim_reply(reply)
         if not reply:
             app.logger.warning("event=coach_call_failed user_id=%s error=NoReplyText", user_id)
             return jsonify({"error": "coach_unavailable"}), 503
@@ -17232,9 +17374,24 @@ def payload_too_large(e):
     return jsonify({"error": "payload_too_large"}), 413
 
 
+def _rate_limit_window(e):
+    """'second', 'minute', 'hour', 'day'... for the limit that was hit, or
+    None. Lets the page say "wait a minute" for the per-minute throttle and
+    "come back tomorrow" only for a daily cap (tester round 1, N3)."""
+    try:
+        item = e.limit.limit
+        return type(item).GRANULARITY.name
+    except Exception:
+        return None
+
+
 @app.errorhandler(429)
 def ratelimit_exceeded(e):
-    return jsonify({"error": "Too many requests. Please try again later."}), 429
+    body = {"error": "Too many requests. Please try again later."}
+    window = _rate_limit_window(e)
+    if window:
+        body["window"] = window
+    return jsonify(body), 429
 
 @app.errorhandler(400)
 def bad_request(e):
