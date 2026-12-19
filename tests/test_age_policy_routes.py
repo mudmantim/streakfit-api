@@ -464,6 +464,7 @@ GATED = {
     "get_team": ("teams",), "join_team": ("teams",), "remove_team_member": ("teams",),
     "transfer_team_ownership": ("teams",), "rotate_team_invite": ("teams",),
     "list_join_requests": ("teams",), "decide_join_request": ("teams",),
+    "my_join_requests": ("teams",),
     "get_team_campfire": ("teams",), "get_team_moments": ("teams",),
     "create_team_challenge": ("teams",), "complete_team_challenge": ("teams",),
     "get_team_messages": ("teams", "team_chat"), "post_team_message": ("teams", "team_chat"),
