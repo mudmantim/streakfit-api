@@ -207,7 +207,7 @@ def test_a_misbehaving_provider_cannot_hold_the_worker_past_the_budget(client, p
     token = register_and_login(client, f"d48_{mode}")
     resp, elapsed = _ask(client, token)
     assert resp.status_code == 503
-    assert resp.get_json() == {"error": "coach_unavailable"}
+    assert resp.get_json() == {"error": "coach_unavailable", "crisis_line": appmod.COACH_CRISIS_LINE}
     assert elapsed < BUDGET_S + SLACK_S, f"{mode}: held the request for {elapsed:.2f}s"
     assert srv.requests == 1
 
@@ -477,7 +477,7 @@ def test_an_oversized_insight_is_refused_before_any_work(client, monkeypatch):
     resp, _ = _ask(client, token, "tell me more",
                    context={"type": "insight", "insight_text": "a" * 200_000})
     assert resp.status_code == 400
-    assert resp.get_json() == {"error": "context_too_long"}
+    assert resp.get_json() == {"error": "context_too_long", "crisis_line": appmod.COACH_CRISIS_LINE}
     assert cap.calls == []
 
 
@@ -532,7 +532,7 @@ def test_text_that_cannot_be_stored_is_refused_up_front(client, monkeypatch, mes
     resp = client.post("/api/coach", headers=auth_headers(token),
                        data=_json.dumps({"message": message}), content_type="application/json")
     assert resp.status_code == 400
-    assert resp.get_json() == {"error": "invalid_message"}
+    assert resp.get_json() == {"error": "invalid_message", "crisis_line": appmod.COACH_CRISIS_LINE}
     assert cap.calls == []
 
 
@@ -553,7 +553,7 @@ def test_the_message_cap_is_unchanged(client, monkeypatch):
     token = register_and_login(client, "d53_cap")
     assert _ask(client, token, "a" * 500)[0].status_code == 200
     resp, _ = _ask(client, token, "a" * 501)
-    assert resp.status_code == 400 and resp.get_json() == {"error": "message_too_long"}
+    assert resp.status_code == 400 and resp.get_json() == {"error": "message_too_long", "crisis_line": appmod.COACH_CRISIS_LINE}
     assert _ask(client, token, "🙂" * 500)[0].status_code == 200
 
 
@@ -845,7 +845,7 @@ def test_a_client_that_cannot_be_built_is_still_a_json_503(client, monkeypatch):
     monkeypatch.setattr(appmod, "_coach_http_client", broken)
     token = register_and_login(client, "rv_noclient")
     resp, _ = _ask(client, token)
-    assert resp.status_code == 503 and resp.get_json() == {"error": "coach_unavailable"}
+    assert resp.status_code == 503 and resp.get_json() == {"error": "coach_unavailable", "crisis_line": appmod.COACH_CRISIS_LINE}
 
 
 def test_building_the_bounded_client_is_cheap():

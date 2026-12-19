@@ -131,7 +131,7 @@ def test_coach_refuses_when_off_and_makes_no_model_call(client, monkeypatch):
                  {'message': 'Tell me more', 'context': {'type': 'insight', 'insight_text': 'x'}}):
         r = client.post('/api/coach', json=body, headers=auth_headers(token))
         assert r.status_code == 409
-        assert r.get_json() == {'error': 'rickie_off'}
+        assert r.get_json() == {'error': 'rickie_off', 'crisis_line': appmod.COACH_CRISIS_LINE}
     assert calls == [], 'an Off account reached the model'
 
 
@@ -142,7 +142,7 @@ def test_coach_refusal_does_not_depend_on_the_model_being_configured(client, mon
     token = register_and_login(client, 'rk_coach_nokey')
     _set_mode(client, token, 'off')
     r = client.post('/api/coach', json={'message': 'hi'}, headers=auth_headers(token))
-    assert (r.status_code, r.get_json()) == (409, {'error': 'rickie_off'})
+    assert (r.status_code, r.get_json()) == (409, {'error': 'rickie_off', 'crisis_line': appmod.COACH_CRISIS_LINE})
 
 
 def test_coach_refusal_stores_no_conversation(client, monkeypatch):

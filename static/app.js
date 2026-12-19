@@ -9387,8 +9387,13 @@ async function _sendCoachMessage(message, context) {
     _coachInput.disabled   = false;
     _coachSendBtn.disabled = false;
 
+    // Every refusal carries the 988 line (crisis_line): a refused message may
+    // be a crisis the keyword pre-check missed. Shown under the refusal text.
+    var crisisLine = (result && result.status !== 200 && result.data && typeof result.data.crisis_line === 'string')
+        ? result.data.crisis_line : '';
     if (!result || result.status === 0) {
-        _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
+        _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.\n'
+            + 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) or your local emergency number, and tell a trusted adult.');
     } else if (result.status === 409 && result.data && result.data.error === 'rickie_off') {
         // Turned off on another device while this panel was open.
         _appendCoachMsg('coach', 'Rickie is turned off for this account. You can turn him back on in Settings.');
@@ -9404,6 +9409,7 @@ async function _sendCoachMessage(message, context) {
     } else if (result.status !== 200) {
         _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
     } else {
+        crisisLine = '';
         var replyEl = _appendCoachMsg('coach', result.data.reply);
         // Only a stored reply has an id, and only a stored reply can be
         // reported: the report keeps a copy of it (NS1).
@@ -9417,6 +9423,7 @@ async function _sendCoachMessage(message, context) {
         _coachHistory.push({ role: 'assistant', content: result.data.reply });
         if (_coachHistory.length > 16) _coachHistory = _coachHistory.slice(-16);
     }
+    if (crisisLine) _appendCoachMsg('coach', crisisLine);
 
     _coachInput.focus();
 }

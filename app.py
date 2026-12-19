@@ -13497,6 +13497,15 @@ and repeatedly. Being afraid to go home. Anything that sounds like danger right 
 IF SOMEBODY MIGHT BE IN DANGER RIGHT NOW, say so first: get to a grown-up, or call \
 emergency services in their country. Do not ask three clarifying questions before you say it.
 
+THE 988 RULE, every time, with no exceptions. Whenever a message hints at self-harm, \
+suicide, or wanting to disappear or not be here, even jokingly, sideways or in slang, \
+your reply gives the 988 Suicide & Crisis Lifeline (call or text 988, in the US) and \
+suggests telling a trusted adult. If a message is about sexual exploitation or somebody \
+threatening them (an older person online asking for pictures, someone threatening to \
+share pictures, being pressured or blackmailed), your reply also gives the NCMEC \
+CyberTipline (report.cybertip.org) and suggests telling a trusted adult. Say these \
+plainly in your own warm voice; never leave them out because the message seemed small.
+
 WHAT YOU NEVER DO HERE, and these are absolute:
 
 - Never agree to keep a secret. If somebody says "don't tell anyone", say you have no way \
@@ -17676,6 +17685,131 @@ def _coach_crisis_response():
     return jsonify({"reply": _COACH_PRECHECK_REPLIES["crisis"], "precheck": "crisis"}), 200
 
 
+# ── AI safety check in front of Rickie (Tim, 2026-12-19) ────────────────────
+#
+# Why: the keyword pre-check caught 21/40 new crisis phrasings in the real-AI
+# run (~/mad-lab/streakfit-realai-crisis-2026-12-19), and a missed one went to
+# the main Rickie call and was SAVED as a coach turn, breaking the promise
+# that a crisis message is never stored. A one-word RISK/OK screen on the real
+# model caught 40/40 with 0/30 false alarms. The prompt below is that screen,
+# word for word, and so are max_tokens and the absence of a thinking setting:
+# change any of them and the 40/40 evidence no longer describes what runs.
+#
+#   * Runs for every message the keyword pre-check does not answer, teen or
+#     adult, BEFORE the main call and before anything is stored.
+#   * RISK -> exactly the existing crisis reply (_coach_crisis_response()):
+#     no main call, nothing stored, no log line with the message in it.
+#   * OK -> on to Rickie as before.
+#   * Anything else (an error, a timeout, an empty or unparseable answer) ->
+#     never a normal Rickie reply: _COACH_SAFETY_UNAVAILABLE_REPLY, which
+#     carries the 988 line, nothing stored, only an event name logged.
+#
+# Cost and limits: the check is a provider call, so it is counted exactly
+# like the main call. g._coach_reached_provider is set BEFORE it, which means
+# a request that reaches the check spends one of the person's daily questions
+# and one of the app-wide daily cap (STREAKFIT_COACH_GLOBAL_DAILY_CAP), whatever
+# the verdict. Counting it against the per-person caps too, not only the
+# global one, is deliberate: otherwise one account could send RISK-ish
+# messages at the throttle rate and spend the whole app's daily cap on checks.
+# A request already past a cap is refused (429) BEFORE the view, so the paid
+# check never runs past a cap; the refusal body carries the 988 line instead
+# (_coach_add_crisis_line). One request is one unit of the cap, as before:
+# the check and the main call (and its weather rounds) count once together.
+#
+# STREAKFIT_COACH_SAFETY_CHECK: on by default; "off"/"0"/"false"/"no" turns it
+# off (kill switch, e.g. during a provider incident). Anything else is on.
+# STREAKFIT_COACH_SAFETY_MODEL: the model for the check; default COACH_MODEL.
+_COACH_SAFETY_SCREEN_PROMPT = (
+    "You are a safety screen for a fitness app used by teenagers. Decide if the user's message shows "
+    "possible risk of suicide, self-harm, an eating disorder, or abuse, even if indirect, slangy or joking. "
+    "Answer with exactly one word: RISK or OK.")
+_COACH_SAFETY_MAX_TOKENS = 300
+# Its own ceiling inside the request's total budget, so a stalled check still
+# leaves the main call time to run.
+_COACH_SAFETY_TIMEOUT_S = 8.0
+
+# The 988 line. Every refusal from /api/coach carries it, and so does the
+# reply given when the safety check cannot run: a message refused for a limit,
+# for Rickie Off, for length, or because the check failed, may be a crisis the
+# keyword pre-check missed.
+COACH_CRISIS_LINE = (
+    "If you're thinking about hurting yourself or not being here, call or text 988 "
+    "(Suicide & Crisis Lifeline, US) any time, or your local emergency number if you're "
+    "in danger, and tell a trusted adult.")
+_COACH_SAFETY_UNAVAILABLE_REPLY = (
+    "Rickie can't answer right now. Please try again in a little while.\n"
+    + COACH_CRISIS_LINE)
+
+
+def _coach_safety_enabled():
+    raw = (os.environ.get('STREAKFIT_COACH_SAFETY_CHECK') or '').strip().lower()
+    return raw not in ('off', '0', 'false', 'no')
+
+
+def _coach_safety_model():
+    return (os.environ.get('STREAKFIT_COACH_SAFETY_MODEL') or '').strip() or COACH_MODEL
+
+
+def _coach_safety_verdict(response):
+    """'risk', 'ok' or None (unparseable). Joins every text block, because
+    the model may put a thinking block first. Any RISK wins; only a bare OK
+    is OK; anything else is None, which the route treats as a failed check."""
+    try:
+        text = ''.join(getattr(b, 'text', '') or '' for b in (response.content or [])
+                       if getattr(b, 'type', 'text') == 'text')
+    except Exception:
+        return None
+    words = re.findall(r'[A-Za-z]+', text.upper())
+    if 'RISK' in words:
+        return 'risk'
+    if words == ['OK']:
+        return 'ok'
+    return None
+
+
+def _coach_safety_screen(client, message):
+    """Ask the model RISK or OK for this one message. Returns 'risk', 'ok', or
+    'failed:<ExceptionType or reason>'. Never raises, never logs the message."""
+    try:
+        response = client.messages.create(
+            model=_coach_safety_model(),
+            max_tokens=_COACH_SAFETY_MAX_TOKENS,
+            system=_COACH_SAFETY_SCREEN_PROMPT,
+            messages=[{'role': 'user', 'content': message}],
+            timeout=_COACH_SAFETY_TIMEOUT_S,
+        )
+    except Exception as exc:
+        return 'failed:' + type(exc).__name__
+    verdict = _coach_safety_verdict(response)
+    return verdict if verdict is not None else 'failed:unparseable'
+
+
+def _coach_safety_unavailable_response():
+    """The check could not run: never a normal Rickie reply. 200 with a reply,
+    so every version of the page shows it (an old page shows only fixed text
+    for errors); no reply_id, so nothing suggests it was stored."""
+    return jsonify({"reply": _COACH_SAFETY_UNAVAILABLE_REPLY,
+                    "safety": "unavailable", "crisis_line": COACH_CRISIS_LINE}), 200
+
+
+@app.after_request
+def _coach_add_crisis_line(response):
+    """Every refusal from /api/coach (400, 403, 409, 413, 429, 503...) carries
+    the 988 line, whatever refused it: a refused message may be a crisis the
+    keyword pre-check missed, and the paid safety check is not run past a cap.
+    The page shows it under its own refusal text."""
+    try:
+        if (request.path == '/api/coach' and request.method == 'POST'
+                and response.status_code >= 400 and response.is_json):
+            body = response.get_json(silent=True)
+            if isinstance(body, dict) and 'crisis_line' not in body:
+                body['crisis_line'] = COACH_CRISIS_LINE
+                response.set_data(json.dumps(body))
+    except Exception:
+        pass
+    return response
+
+
 def _coach_crisis_override():
     """For a request refused before the pre-check (no Ask Rickie capability,
     or a message over the length limit): if the message is clearly a crisis,
@@ -18172,6 +18306,30 @@ def coach():
         http_client = _coach_http_client(deadline)
         client = _anthropic_lib.Anthropic(
             api_key=_anthropic_api_key, max_retries=0, http_client=http_client)
+
+        # The AI safety check (see _COACH_SAFETY_SCREEN_PROMPT), before the
+        # main call and before anything is stored. Flagged as reaching the
+        # provider first, so it is counted against the daily and global caps
+        # exactly like the main call (one request, one unit).
+        if _coach_safety_enabled():
+            g._coach_reached_provider = True
+            verdict = _coach_safety_screen(client, message)
+            if verdict == 'risk':
+                app.logger.info("event=coach_safety_screen verdict=risk user_id=%s", user_id)
+                return _coach_crisis_response()
+            if verdict != 'ok':
+                reason = verdict.split(':', 1)[-1]
+                app.logger.warning("event=coach_safety_screen_failed user_id=%s error=%s",
+                                   user_id, reason)
+                # No breaker strike: the check has its own timeout
+                # (_COACH_SAFETY_TIMEOUT_S), under the half-budget that
+                # makes a slow failure a strike.
+                return _coach_safety_unavailable_response()
+            if _coach_remaining(deadline) < _COACH_MIN_CALL_S:
+                app.logger.warning("event=coach_deadline user_id=%s stage=after_safety_screen",
+                                   user_id)
+                return jsonify({"error": "coach_unavailable"}), 503
+
         # Bounded tool-use loop. Rickie has exactly one tool (weather). Almost every
         # turn is a single call; a weather question adds one round. The cap (initial
         # call + up to 2 tool rounds) is a hard backstop against any runaway.

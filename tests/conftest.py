@@ -213,3 +213,17 @@ def no_sweeper_thread_survives_its_test():
     stuck = [t.name for t in leaked if t.is_alive()]
     assert not leaked, (f'{len(leaked)} retention sweeper thread(s) still running at the end of this test'
                         + (f'; {len(stuck)} did not stop within 10 s: {stuck}' if stuck else ''))
+
+
+@pytest.fixture(autouse=True)
+def _coach_safety_check_off_by_default(monkeypatch):
+    """The AI safety check in front of Rickie (2026-12-19) is ON in production
+    by default. It is a second provider call, and the suite's many fake
+    Anthropic clients answer every call with a Rickie-style reply, which the
+    check (correctly) reads as unparseable and fails closed on. So the suite
+    runs with the kill switch OFF unless a test turns it on;
+    tests/test_coach_safety_check_2026_12_19.py removes this and covers the
+    check itself, its default-ON state, and its interaction with the caps.
+    Set through monkeypatch so it is undone after every test."""
+    monkeypatch.setenv('STREAKFIT_COACH_SAFETY_CHECK', 'off')
+    yield
