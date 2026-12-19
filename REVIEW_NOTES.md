@@ -102,9 +102,7 @@ or any other law.
      **For Tim:** as with every report, a pending one the person filed makes
      their own account deletion wait until it is decided. That is the
      existing rule; you may want it not to apply to reports about Rickie.
-   **Still waiting for the owner:** whether a teen may create a team and
-   approve adults into it (tester round 2, NS3); team rules are unchanged
-   here. **Not built:** the real model's crisis handling has not been evaluated;
+   **Teen teams** are decided (NS3, item 9 below). **Not built:** the real model's crisis handling has not been evaluated;
    every test so far used a stub. Under 13 stays in Kids mode, which has no
    Rickie.
 
@@ -120,6 +118,41 @@ or any other law.
    only creates a request the owner approves or declines. Removing a member
    keeps other people's waiting requests (tester round 3, R3-S1); only the
    owner rotating the code cancels the requests made with it.
+
+9. **NS3: a teen's team is for teens (owner decision, 2026-12-18).** Tester
+   round 2 asked whether a teen may create a team and approve adults into it.
+   Claude asked Tim directly in chat: "Are you OK with teens creating teams
+   for other teens only, and family teams being set up by the parent?" Tim
+   answered: "yeah". Built:
+   - A team whose owner is a teen (13 to 17) admits only teens. An adult, or
+     anyone not known to be a teen, who uses the code is refused before any
+     request is made: "This team is for teens. For a family team, ask a
+     parent to create one and invite you." (403, `teen_team_only: true`). A
+     wrong code still gets only "Invalid invite code".
+   - An adult's request made before the rule cannot be approved: approving
+     closes it with "This team is for teens, so only teens can join it."
+     (409). It is not recorded as a decline. Declining still works.
+   - Adult-owned teams are unchanged: teens can join them, with the owner's
+     approval, and so can adults once a teen is in.
+   - A handover can never make a teen an owner, adults in the team or not:
+     handover, leave-with-a-pick and the account-deletion fallback already
+     take only a self-declared adult (owner decision #1).
+   - The age band is answered once and only goes from unknown to a band, so
+     the one other path is an owner whose age was unknown (age policy off)
+     later answering as a teen. That answer is not refused; the team is
+     flagged as below, and no further adult can join it.
+   - Like every age rule, it applies only while `STREAKFIT_AGE_POLICY` is
+     enforced; "off" restores the old join.
+   **Migration note (existing teams).** No schema change, and nobody is
+   removed. Teams a teen owns that already have adults (or members of
+   unknown age) in them are listed for the operator at
+   `/api/admin/teen-teams-with-adults` and in the "Teen teams with adults"
+   section of `/admin`: team id, created date, and how many members, adults
+   and unknown-age members, never a name. Before relaunch, Tim or the
+   operator should read that list and decide each team (for example, hand
+   the team to an adult member, which is allowed, or ask the adults to
+   leave). Pending adult requests on those teams close when the owner tries
+   to approve them.
 
 ## Limits of keyword crisis detection
 

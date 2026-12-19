@@ -421,6 +421,15 @@
     <div id="locked-accounts"><div class="state">Enter admin secret to load.</div></div>
   </section>
 
+  <!-- Teen-owned teams with adults in them (owner decision NS3, 2026-12-18:
+       a teen's team is for teens). Nobody is removed automatically; ids,
+       dates and counts only -- never a name. -->
+  <section class="op-section" id="teen-teams-section">
+    <div class="section-label">Teen teams with adults
+      <span class="section-sub">teams a teen owns that adults are in, for a decision</span></div>
+    <div id="teen-teams"><div class="state">Enter admin secret to load.</div></div>
+  </section>
+
   <!-- Section 4: Analytics (existing dashboard, unchanged, moved below the operational sections) -->
   <section class="op-section">
     <div id="output">
@@ -1323,6 +1332,41 @@
     });
   }
 
+  // ── Teen-owned teams with adults (NS3) ─────────────────────────────
+  function loadTeenTeams(secret) {
+    secret = secret || modSecret();
+    if (!secret) return;
+    var box = document.getElementById('teen-teams');
+    box.innerHTML = '<div class="state">Loading…</div>';
+    apiGet(secret, '/api/admin/teen-teams-with-adults')
+      .then(function (data) {
+        var rows = data.teams || [];
+        var head = '<div class="mod-counts"><strong>' + esc(data.total) + '</strong> flagged'
+          + ' · nobody is removed automatically'
+          + (data.policy_enforced ? '' : ' · <span class="overdue">age policy is OFF (the teen-team rule is not applied)</span>')
+          + '</div>';
+        if (!rows.length) {
+          box.innerHTML = head + '<div class="state">No teen-owned team has adults in it.</div>';
+          return;
+        }
+        box.innerHTML = head + '<table class="mod-table"><thead><tr>'
+          + '<th>Team</th><th>Created</th><th>Members</th><th>Adults</th><th>Age unknown</th>'
+          + '</tr></thead><tbody>'
+          + rows.map(function (r) {
+              return '<tr>'
+                + '<td class="mono">#' + esc(r.team_id) + '</td>'
+                + '<td>' + (r.created_at ? modWhen(r.created_at) : '—') + '</td>'
+                + '<td>' + esc(r.members) + '</td>'
+                + '<td>' + esc(r.adults) + '</td>'
+                + '<td>' + esc(r.unknown_age) + '</td>'
+                + '</tr>';
+            }).join('')
+          + '</tbody></table>';
+      })
+      .catch(function (err) { errorState('teen-teams', err); });
+  }
+
+  window.loadTeenTeams = loadTeenTeams;
   window.loadLockedAccounts = loadLockedAccounts;
   window.deleteLockedAccount = deleteLockedAccount;
   window.loadModerationQueue = loadModerationQueue;
@@ -1348,6 +1392,7 @@
     loadVerifyHistory(secret);
     loadModerationQueue(secret, 'pending');
     loadLockedAccounts(secret);
+    loadTeenTeams(secret);
     loadVerifyStatus(secret).then(function (data) {
       loadReleaseReadiness(secret, data);
     });

@@ -9582,6 +9582,40 @@ def _team_has_teen(team_id):
     ).scalar() > 0
 
 
+# ── Teen teams are for teens (owner decision NS3, Tim, 2026-12-18) ──────────
+# Claude asked: "Are you OK with teens creating teams for other teens only,
+# and family teams being set up by the parent?" Tim: "yeah".
+#
+# A team whose owner is a teen (13-17) admits only teens. An adult (or anyone
+# whose age is not known to be 13-17) is refused at the code join and at the
+# owner's approval, with the copy below. An adult-owned team works as before:
+# teens can join it, with the owner's approval. A handover can never make a
+# teen the owner (_eligible_team_owner is adult-only, owner decision #1), so
+# the only other way a teen comes to own a team with adults in it is an owner
+# whose age was unknown (age policy off) answering the age question as a teen
+# afterwards. An age answer is never refused for that: such teams, like any
+# that existed before this rule, are listed for the operator at
+# /api/admin/teen-teams-with-adults and nobody is removed automatically.
+# Applies only while the age policy is enforced, like every age rule.
+TEEN_TEAM_ONLY_MESSAGE = ("This team is for teens. For a family team, ask a parent "
+                          "to create one and invite you.")
+# What the teen owner reads when a request made before the rule is approved.
+TEEN_TEAM_APPROVE_REFUSED_MESSAGE = ("This team is for teens, so only teens can "
+                                     "join it.")
+
+
+def _team_owner_is_teen(team):
+    """Is this team owned by a teen (enforced age policy only)?"""
+    if team is None or team.created_by_user_id is None or not _age_policy_enforced():
+        return False
+    return _age_band(db.session.get(User, team.created_by_user_id)) == AGE_TEEN
+
+
+def _teen_team_refuses(team, user):
+    """Would admitting `user` put a non-teen into a teen-owned team?"""
+    return _team_owner_is_teen(team) and _age_band(user) != AGE_TEEN
+
+
 def _lookup_team_by_code(code):
     # ONE statement decides "a code to an open team": a deleted team's code, a
     # never-issued code and an empty (closed) team's code all stop here after
@@ -9824,6 +9858,12 @@ def join_team(team_id):
     # (tester round 2).
     if _invite_expired(invite):
         return jsonify({"error": INVITE_EXPIRED_MESSAGE, "expired": True}), 403
+    # A teen's team is for teens (NS3, 2026-12-18): an adult is refused here,
+    # before any request is made, whether or not the team would have asked
+    # the owner. Only after the code is checked, so a wrong code learns
+    # nothing about the team.
+    if _teen_team_refuses(team, user):
+        return jsonify({"error": TEEN_TEAM_ONLY_MESSAGE, "teen_team_only": True}), 403
 
     existing = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
@@ -10043,6 +10083,13 @@ def decide_join_request(team_id, request_id):
                                                                         record=False)[0]:
         db.session.commit()
         return jsonify({"error": "That person can't join right now."}), 409
+    # A teen's team is for teens (NS3): a request an adult made before the
+    # rule existed is closed, not approved. Nobody is told they were declined
+    # (no decline is remembered), because the owner did not decline them.
+    if _teen_team_refuses(team, requester):
+        db.session.commit()
+        return jsonify({"error": TEEN_TEAM_APPROVE_REFUSED_MESSAGE,
+                        "teen_team_only": True}), 409
     already = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id == team_id,
                                         TeamMembership.user_id == requester_id)
@@ -16709,6 +16756,63 @@ def admin_list_locked_accounts():
         "sweep_mode": _child_lock_sweep_mode(),
         "total": total,
         "accounts": accounts,
+    }), 200
+
+
+_TEEN_TEAMS_LIST_LIMIT = 200
+
+
+def _teen_teams_with_adults():
+    """(total, rows) for teams owned by a teen with a member who is not a
+    teen (NS3). Read from the stored bands whatever the policy switch says,
+    so the operator sees them before turning it on. Each row is
+    (team_id, created_at, members, adults, unknown)."""
+    owner, member = db.aliased(User), db.aliased(User)
+    band = db.func.lower(db.func.trim(member.age_band))
+    adults = db.func.sum(db.case((band == AGE_ADULT, 1), else_=0))
+    # Not answered (or an unrecognised value): not known to be a teen.
+    unknown = db.func.sum(db.case((db.or_(member.age_band.is_(None),
+                                          band.notin_(AGE_BANDS)), 1), else_=0))
+    query = (db.select(Team.id, Team.created_at, db.func.count(TeamMembership.id),
+                       adults, unknown)
+             .join(owner, owner.id == Team.created_by_user_id)
+             .join(TeamMembership, TeamMembership.team_id == Team.id)
+             .join(member, member.id == TeamMembership.user_id)
+             .where(db.func.lower(db.func.trim(owner.age_band)) == AGE_TEEN)
+             .group_by(Team.id, Team.created_at)
+             .having(adults + unknown > 0))
+    total = db.session.execute(
+        db.select(db.func.count()).select_from(query.subquery())).scalar_one()
+    rows = db.session.execute(
+        query.order_by(Team.id).limit(_TEEN_TEAMS_LIST_LIMIT)).all()
+    return total, rows
+
+
+@app.route('/api/admin/teen-teams-with-adults', methods=['GET'])
+@_admin_secret_failures
+@_moderation_read_limit
+def admin_list_teen_teams_with_adults():
+    """Teams a teen owns that have adults (or members of unknown age) in
+    them, for the operator (owner decision NS3, 2026-12-18). Since that rule
+    nobody new who is not a teen can get into a teen's team; these are teams
+    from before it, or whose owner answered the age question as a teen after
+    adults had joined. Nobody is removed automatically: the operator decides.
+
+    Ids, dates and counts only: no usernames, no team names."""
+    _require_admin_secret()
+    total, rows = _teen_teams_with_adults()
+    db.session.rollback()
+    return jsonify({
+        "generated_at": datetime.utcnow().isoformat(),
+        "policy_enforced": _age_policy_enforced(),
+        "total": total,
+        "teams": [{
+            "team_id": team_id,
+            "created_at": created_at.isoformat() if created_at else None,
+            "members": int(members or 0),
+            "adults": int(adult_count or 0),
+            "unknown_age": int(unknown_count or 0),
+        } for team_id, created_at, members, adult_count, unknown_count in rows],
     }), 200
 
 

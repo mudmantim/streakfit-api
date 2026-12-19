@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from verification._client import run_module_standalone
-from verification._fixtures import build_team_scenario, fetch_user_id
+from verification._fixtures import SMOKE_PASSWORD, build_team_scenario, fetch_user_id
 
 
 def run(api, results, scenario):
@@ -134,7 +134,43 @@ def run(api, results, scenario):
     )
     results.check("teams.duplicate_join_rejected", status == 400, f"status={status}")
 
+    _check_teen_team_is_for_teens(api, results, scenario)
+
     return scenario
+
+
+def _check_teen_team_is_for_teens(api, results, scenario):
+    """Owner decision NS3 (2026-12-18): a teen's team admits only teens. A
+    throwaway qa_smoke_ teen account creates a Smoke Test team and the adult
+    smoke account A tries its code. Both are removed by cleanup_qa_smoke."""
+    import datetime
+    username = f"qa_smoke_teen_{scenario.run_tag}"
+    teen_birth = {"birth_month": 1, "birth_year": datetime.date.today().year - 15}
+    status, _ = api.request("POST", "/api/register",
+                            body={"username": username, "password": SMOKE_PASSWORD, **teen_birth})
+    if not results.check("teams.teen_register", status == 201, f"status={status}"):
+        return
+    status, data = api.request("POST", "/api/login",
+                               body={"username": username, "password": SMOKE_PASSWORD})
+    if not results.check("teams.teen_login", status == 200 and "access_token" in data,
+                         f"status={status}"):
+        return
+    status, created = api.request("POST", "/api/teams", token=data["access_token"],
+                                  body={"name": f"Smoke Test {scenario.run_tag} teen"})
+    if not results.check("teams.teen_creates_team", status == 201 and "team" in created,
+                         f"status={status}"):
+        return
+    team = created["team"]
+    status, body = api.request("POST", f"/api/teams/{team['id']}/join",
+                               token=scenario.users["a"]["token"],
+                               body={"code": team["invite_code"]})
+    results.check(
+        "teams.adult_refused_from_teen_team",
+        status == 403 and body.get("teen_team_only") is True
+        and body.get("error", "").startswith("This team is for teens."),
+        f"status={status} body={body} (a 200 means the server is not enforcing "
+        f"the age policy: STREAKFIT_AGE_POLICY=off turns this rule off too)",
+    )
 
 
 if __name__ == "__main__":

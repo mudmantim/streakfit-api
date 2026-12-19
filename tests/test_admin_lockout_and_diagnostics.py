@@ -54,7 +54,9 @@ def test_the_route_list_is_complete():
     paths = {p for _, p in ADMIN_ROUTES}
     assert '/api/admin/stats' in paths and '/api/admin/verify' in paths
     assert '/api/verification/self' in paths and '/api/build-identity' in paths
-    assert len(ADMIN_ROUTES) == 17   # 15 admin + 2 diagnostics on 2026-12-18
+    # 15 admin + 2 diagnostics on 2026-12-18, + the teen-teams list (NS3)
+    assert len(ADMIN_ROUTES) == 18
+    assert '/api/admin/teen-teams-with-adults' in paths
 
 
 @pytest.mark.parametrize('path', ['/api/verification/self', '/api/build-identity'])

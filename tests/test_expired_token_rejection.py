@@ -53,6 +53,7 @@ ADMIN = {
     'admin_report_detail', 'admin_report_action', 'admin_legal_hold', 'admin_photo_evidence', 'admin_stats',
     'admin_system_health', 'admin_verify_start', 'admin_verify_history', 'admin_verify_status',
     'admin_list_locked_accounts', 'admin_delete_locked_account',     # child-safety L-1
+    'admin_list_teen_teams_with_adults',                             # NS3, 2026-12-18
     'build_identity', 'verification_self',    # operator-only since 2026-12-18
 }
 PUBLIC = {

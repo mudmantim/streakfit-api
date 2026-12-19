@@ -81,7 +81,10 @@ def test_the_post_deploy_verification_leaves_no_team_ownerless(fk_app):
     # ...and nothing in the production suite makes a team ownerless.
     for name in rows:
         assert 'ownerless_team' not in name and name != 'security.owner_leaves_with_no_owner', name
-    assert A.Team.query.filter(A.Team.name.like('Smoke Test %')).count() == 1
+    # The smoke team, plus the teen's team from the NS3 check (teams.py).
+    assert A.Team.query.filter(A.Team.name.like('Smoke Test %'),
+                               ~A.Team.name.like('% teen')).count() == 1
+    assert A.Team.query.filter(A.Team.name.like('Smoke Test % teen')).count() == 1
 
 
 def _ownerless_scenario(flask_app):

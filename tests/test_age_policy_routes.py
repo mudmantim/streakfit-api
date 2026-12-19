@@ -507,6 +507,8 @@ EXEMPT = {
     "admin_decide_appeal": "operator",
     # child-safety L-1: the operator's locked-account list and deletion
     "admin_list_locked_accounts": "operator", "admin_delete_locked_account": "operator",
+    # NS3 (2026-12-18): teen-owned teams with adults in them, for the operator
+    "admin_list_teen_teams_with_adults": "operator",
 }
 
 
