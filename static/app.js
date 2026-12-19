@@ -777,6 +777,14 @@ async function _submitJoinTeam(code, btn, input, errorEl) {
 
     var result = await api('/api/teams/' + lookup.data.team_id + '/join', 'POST', { code: code });
 
+    if (result && result.status === 202) {
+        // A team with a teen in it: the owner lets people in (2026-12-18).
+        btn.disabled = false;
+        input.disabled = false;
+        errorEl.textContent = result.data.message || "Request sent. The team's owner will let you in.";
+        return;
+    }
+
     if (!result || result.status !== 200) {
         btn.disabled = false;
         input.disabled = false;
@@ -1177,6 +1185,9 @@ async function _loadTeamInfo(teamId) {
     // No code for an ownerless team: nobody can join it (owner decision #1).
     if (!data.ownerless && data.invite_code) {
         _teamPanelInfo.appendChild(_buildInviteSection(data));
+    }
+    if (data.is_creator && data.join_requests_pending) {
+        _teamPanelInfo.appendChild(_buildJoinRequestsSection(data));
     }
     if (data.is_creator && _teamOtherMembers(data).length) {
         _teamPanelInfo.appendChild(_buildHandOverSection(data));
@@ -1797,6 +1808,14 @@ function _buildInviteSection(data) {
     codeEl.textContent = data.invite_code;
     row.appendChild(codeEl);
 
+    // Codes last 7 days (2026-12-18); an expired one is rotated for a new one.
+    var expiry = document.createElement('p');
+    expiry.className = 'field-hint team-invite-expiry';
+    expiry.textContent = data.invite_expired
+        ? 'This code has expired. Rotate it to get a new one.'
+        : 'Codes last 7 days. Only you can see this one.';
+    wrap.appendChild(expiry);
+
     var copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-primary';
@@ -1823,6 +1842,7 @@ function _buildInviteSection(data) {
             rotateBtn.disabled = false;
             if (!result || result.status !== 200) return;
             codeEl.textContent = result.data.invite_code;
+            expiry.textContent = 'Codes last 7 days. Only you can see this one.';
             rotateBtn.textContent = 'Rotated!';
             setTimeout(function () { rotateBtn.textContent = 'Rotate Code'; }, 1500);
         });
@@ -2032,6 +2052,47 @@ function _buildTeamMemberPicker(data, idSuffix, labelText, withNobody) {
 var HANDOVER_HELP_TEXT = 'A team can only be handed to a member who has told StreakFit ' +
     'they are an adult and whose account has no restrictions. The new owner gets ' +
     'Remove and Rotate Code, and you stay in the team.';
+
+// People waiting to join a team with a teen in it. The owner only.
+function _buildJoinRequestsSection(data) {
+    var wrap = document.createElement('div');
+    wrap.className = 'team-panel-info-section team-join-requests';
+    var label = document.createElement('p');
+    label.className = 'team-panel-section-label';
+    label.textContent = 'Waiting to join';
+    wrap.appendChild(label);
+    api('/api/teams/' + data.id + '/join-requests').then(function (res) {
+        if (!res || res.status !== 200) return;
+        res.data.forEach(function (r) {
+            var row = document.createElement('div');
+            row.className = 'team-roster-row';
+            var name = document.createElement('span');
+            name.textContent = r.name;   // textContent: never innerHTML
+            row.appendChild(name);
+            ['approve', 'decline'].forEach(function (decision) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'team-roster-mod-btn';
+                b.textContent = decision === 'approve' ? 'Let in' : 'Decline';
+                b.addEventListener('click', async function () {
+                    b.disabled = true;
+                    var out = await api('/api/teams/' + data.id + '/join-requests/' + r.request_id,
+                                        'POST', { decision: decision });
+                    if (out && out.status === 200) {
+                        row.remove();
+                        if (decision === 'approve') _loadTeamInfo(data.id);
+                    } else {
+                        b.disabled = false;
+                        b.textContent = (out && out.data && out.data.error) || 'Try again';
+                    }
+                });
+                row.appendChild(b);
+            });
+            wrap.appendChild(row);
+        });
+    });
+    return wrap;
+}
 
 function _buildHandOverSection(data) {
     var wrap = document.createElement('div');

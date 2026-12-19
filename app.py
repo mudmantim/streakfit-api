@@ -2889,6 +2889,31 @@ class TeamInviteCode(db.Model):
         db.UniqueConstraint('code', name='uq_team_invite_code_code'),
     )
 
+# Invite codes (owner decision 2026-12-18, relayed after tester round 1):
+# only the team's OWNER sees, shares or rotates the code; a code lasts
+# INVITE_CODE_TTL_DAYS from when it was issued or last rotated; removing a
+# member rotates it; and in a team with a teen in it (or a teen joining), a
+# correct code makes a pending request the owner approves or declines.
+INVITE_CODE_TTL_DAYS = 7
+
+
+class TeamJoinRequest(db.Model):
+    """Somebody who had the right code, waiting for the owner to let them in.
+
+    Only for a team with a teen member, or a teen asking to join. One row per
+    (team, person); approving turns it into a membership and declining
+    deletes it, so a row here always means "still waiting"."""
+    __tablename__ = 'team_join_request'
+    id = db.Column(db.Integer, primary_key=True)
+    team_id = db.Column(db.Integer, db.ForeignKey('team.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('team_id', 'user_id', name='uq_team_join_request'),
+    )
+
+
 class TeamMessage(db.Model):
     __tablename__ = 'team_message'
     id = db.Column(db.Integer, primary_key=True)
@@ -6702,6 +6727,11 @@ def _export_more(user, user_id):
         db.select(Challenge).where(Challenge.user_id == user_id)
         .order_by(Challenge.created_at.asc())
     ).scalars().all()
+    join_requests = db.session.execute(
+        db.select(TeamJoinRequest.team_id, Team.name, TeamJoinRequest.created_at)
+        .join(Team, Team.id == TeamJoinRequest.team_id)
+        .where(TeamJoinRequest.user_id == user_id)
+    ).all()
     unlocks = db.session.execute(
         db.select(UserFilterUnlock).where(UserFilterUnlock.user_id == user_id)
         .order_by(UserFilterUnlock.unlocked_at.asc())
@@ -6714,6 +6744,8 @@ def _export_more(user, user_id):
         "display_name": user.display_name,
         "teams": [{"team_id": t, "name": n, "joined_at": _iso(j)}
                   for t, n, j in memberships],
+        "team_join_requests_pending": [
+            {"team_id": t, "name": n, "requested_at": _iso(ca)} for t, n, ca in join_requests],
         "team_messages": [
             {"id": pid, "team_id": t, "text": b, "photo": ph is not None,
              "challenge": ch is not None, "sent_at": _iso(ca)}
@@ -9406,6 +9438,36 @@ def list_teams():
 # reaches a child. Those are not close.
 @sensitive_when_degraded("refuse")
 def lookup_team_by_code(code):
+    return _lookup_team_by_code(code)
+
+
+def _invite_code_cutoff(now=None):
+    """Codes issued (or last rotated) at or before this are expired."""
+    return (now or datetime.utcnow()) - timedelta(days=INVITE_CODE_TTL_DAYS)
+
+
+def _invite_issued_at(invite):
+    return invite.rotated_at or invite.created_at
+
+
+def _invite_expired(invite, now=None):
+    issued = _invite_issued_at(invite)
+    return issued is None or issued <= _invite_code_cutoff(now)
+
+
+def _team_has_teen(team_id):
+    """Is anyone in this team a teen (enforced age policy only)?"""
+    if not _age_policy_enforced():
+        return False
+    return db.session.execute(
+        db.select(db.func.count(TeamMembership.id))
+        .join(User, User.id == TeamMembership.user_id)
+        .where(TeamMembership.team_id == team_id,
+               db.func.lower(db.func.trim(User.age_band)) == AGE_TEEN)
+    ).scalar() > 0
+
+
+def _lookup_team_by_code(code):
     # ONE statement decides "a code to an open team": a deleted team's code, a
     # never-issued code and an empty (closed) team's code all stop here after
     # the same single query (DEF-1 timing, PR #23 round-2 review). It used to
@@ -9420,6 +9482,9 @@ def lookup_team_by_code(code):
     open_team_id = db.session.execute(
         db.select(TeamInviteCode.team_id).where(
             TeamInviteCode.code == code.strip().upper(),
+            # An expired code answers like a code that never existed.
+            db.func.coalesce(TeamInviteCode.rotated_at, TeamInviteCode.created_at)
+            > _invite_code_cutoff(),
             db.exists().where(TeamMembership.team_id == TeamInviteCode.team_id),
             db.exists().where(Team.id == TeamInviteCode.team_id,
                               Team.created_by_user_id.isnot(None)))
@@ -9559,6 +9624,7 @@ def get_team(team_id):
     # invite into it, so its code is not handed out; the panel shows a neutral
     # notice instead.
     ownerless = team.created_by_user_id is None
+    owner_view = bool(invite) and not ownerless and team.created_by_user_id == user_id
     # A locked owner is hidden like any locked member (C-1): no id, and no
     # "(Creator)" on the roster (they are not on it). The team itself is
     # unchanged -- it keeps running, and its owner powers wait unused until
@@ -9577,7 +9643,14 @@ def get_team(team_id):
         "members": members,
         "member_count": len(members),
         "member_cap": _team_member_cap(team_id),
-        "invite_code": invite.code if invite and not ownerless else None,
+        # Only the owner sees the code (owner decision 2026-12-18).
+        "invite_code": invite.code if owner_view else None,
+        "invite_expires_at": (
+            (_invite_issued_at(invite) + timedelta(days=INVITE_CODE_TTL_DAYS)).isoformat()
+            if owner_view and _invite_issued_at(invite) else None),
+        "invite_expired": _invite_expired(invite) if owner_view else None,
+        "join_requests_pending": (_pending_join_request_count(team_id)
+                                  if owner_view else None),
         "campfire": _campfire_progress(total_missions),
     }), 200
 
@@ -9622,6 +9695,9 @@ def join_team(team_id):
     # the row already locked, so no extra statement either.
     if not invite or invite.code != code or team.created_by_user_id is None:
         return jsonify({"error": "Invalid invite code"}), 403
+    # An expired code is a wrong code (owner decision 2026-12-18).
+    if _invite_expired(invite):
+        return jsonify({"error": "Invalid invite code"}), 403
 
     existing = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
@@ -9644,11 +9720,22 @@ def join_team(team_id):
     if current_member_count >= member_cap:
         return jsonify({"error": f"This team is at its {member_cap}-member limit"}), 403
 
-    # Only reached through _lock_open_team: nobody joins an empty team, which
-    # _lock_open_team relies on (it reads "empty" before taking the lock).
-    db.session.add(TeamMembership(team_id=team_id, user_id=user_id))
-    create_team_moment(team_id, 'member_joined', subject_user_id=user_id)
-    create_rickie_team_message(team_id, 'member_joined')
+    # A team with a teen in it, or a teen joining: the code only asks; the
+    # owner lets them in (owner decision 2026-12-18).
+    if (_age_policy_enforced() and _age_band(user) == AGE_TEEN) or _team_has_teen(team_id):
+        exists = db.session.execute(
+            db.select(TeamJoinRequest).where(TeamJoinRequest.team_id == team_id,
+                                             TeamJoinRequest.user_id == user_id)
+        ).scalar_one_or_none()
+        if exists is None:
+            db.session.add(TeamJoinRequest(team_id=team_id, user_id=user_id))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+        return jsonify(_JOIN_PENDING_BODY | {"team_id": team_id}), 202
+
+    _admit_member(team_id, user_id)
     try:
         db.session.commit()
     except IntegrityError:
@@ -9657,6 +9744,112 @@ def join_team(team_id):
         return jsonify({"error": "Already a member of this team"}), 400
 
     return jsonify({"message": "Joined team", "team_id": team_id}), 200
+
+
+_JOIN_PENDING_BODY = {
+    "pending": True,
+    "message": "Request sent. The team's owner will let you in.",
+}
+
+
+def _admit_member(team_id, user_id):
+    """Add the membership and its announcements (caller holds the locks and
+    commits). Only reached through _lock_open_team: nobody joins an empty
+    team, which _lock_open_team relies on (it reads "empty" before taking
+    the lock)."""
+    db.session.add(TeamMembership(team_id=team_id, user_id=user_id))
+    create_team_moment(team_id, 'member_joined', subject_user_id=user_id)
+    create_rickie_team_message(team_id, 'member_joined')
+
+
+def _pending_join_request_count(team_id):
+    return db.session.execute(
+        db.select(db.func.count(TeamJoinRequest.id)).where(TeamJoinRequest.team_id == team_id)
+    ).scalar() or 0
+
+
+@app.route('/api/teams/<int:team_id>/join-requests', methods=['GET'])
+@jwt_required()
+@requires_capability(CAP_TEAMS)
+def list_join_requests(team_id):
+    """Who is waiting to join. The owner only."""
+    user_id = int(get_jwt_identity())
+    team = db.session.get(Team, team_id)
+    if team is None:
+        abort(404)
+    if team.created_by_user_id != user_id:
+        return jsonify({"error": "Forbidden"}), 403
+    rows = db.session.execute(
+        db.select(TeamJoinRequest).where(TeamJoinRequest.team_id == team_id)
+        .order_by(TeamJoinRequest.created_at.asc())
+    ).scalars().all()
+    names = _peer_names_for_ids(r.user_id for r in rows)
+    return jsonify([{
+        "request_id": r.id,
+        "name": names.get(r.user_id) or "Someone",
+        "requested_at": r.created_at.isoformat(),
+    } for r in rows]), 200
+
+
+@app.route('/api/teams/<int:team_id>/join-requests/<int:request_id>', methods=['POST'])
+@jwt_required()
+@requires_capability(CAP_TEAMS)
+@limiter.limit("30 per minute", key_func=user_or_ip_key)
+def decide_join_request(team_id, request_id):
+    """The owner approves or declines one request: {"decision": "approve"|"decline"}."""
+    user_id = int(get_jwt_identity())
+    decision = ((request.get_json(silent=True) or {}).get('decision') or '').strip()
+    if decision not in ('approve', 'decline'):
+        return jsonify({"error": "decision must be approve or decline"}), 400
+    req = db.session.get(TeamJoinRequest, request_id)
+    if req is None or req.team_id != team_id:
+        abort(404)
+    requester_id = req.user_id
+    # The person, then the team: the order every join takes.
+    requester = _lock_user(requester_id)
+    team = _lock_open_team(team_id)
+    if not team:
+        abort(404)
+    if team.created_by_user_id != user_id:
+        return jsonify({"error": "Forbidden"}), 403
+    suspended = _require_social_privileges(user_id)
+    if suspended:
+        return suspended
+    req = db.session.get(TeamJoinRequest, request_id)
+    if req is None:
+        abort(404)
+    db.session.delete(req)
+    if decision == 'decline' or requester is None:
+        db.session.commit()
+        return jsonify({"message": "Request declined"}), 200
+    # Approval re-checks what a join checks: they may have been suspended,
+    # joined, hit their plan's team limit, or the team may have filled up.
+    if _require_social_privileges(requester_id) is not None or not can(requester, CAP_TEAMS,
+                                                                        record=False)[0]:
+        db.session.commit()
+        return jsonify({"error": "That person can't join right now."}), 409
+    already = db.session.execute(
+        db.select(TeamMembership).where(TeamMembership.team_id == team_id,
+                                        TeamMembership.user_id == requester_id)
+    ).scalar_one_or_none()
+    if already is not None:
+        db.session.commit()
+        return jsonify({"message": "Already a member"}), 200
+    count_cap = _user_team_count_cap(requester)
+    if count_cap is not None and db.session.execute(
+            db.select(db.func.count(TeamMembership.id))
+            .where(TeamMembership.user_id == requester_id)).scalar() >= count_cap:
+        db.session.commit()
+        return jsonify({"error": "That person is in as many teams as their plan allows."}), 409
+    member_cap = _team_member_cap(team_id)
+    if db.session.execute(
+            db.select(db.func.count(TeamMembership.id))
+            .where(TeamMembership.team_id == team_id)).scalar() >= member_cap:
+        db.session.rollback()
+        return jsonify({"error": f"This team is at its {member_cap}-member limit"}), 403
+    _admit_member(team_id, requester_id)
+    db.session.commit()
+    return jsonify({"message": "Request approved"}), 200
 
 
 # OWNER DECISION #6 (Tim, 2026-11-14), corrected for review D-R5-1 (round 6):
@@ -14762,6 +14955,7 @@ _USER_PRIVATE_DELETES = [
     ("brain_boost_answer", BrainBoostAnswer, "user_id"),
     ("progress_event",     ProgressEvent,    "user_id"),
     ("team_membership",    TeamMembership,   "user_id"),
+    ("team_join_request",  TeamJoinRequest,  "user_id"),
     ("coach_turn",         CoachTurn,        "user_id"),
     ("coach_note",         CoachNote,        "user_id"),
     ("user_filter_unlock", UserFilterUnlock, "user_id"),
@@ -15310,6 +15504,7 @@ _TEAM_ROW_DELETES = [
     ("team_moment",      TeamMoment,      "team_id"),
     ("team_campfire",    TeamCampfire,    "team_id"),
     ("team_invite_code", TeamInviteCode,  "team_id"),
+    ("team_join_request", TeamJoinRequest, "team_id"),
     ("team_membership",  TeamMembership,  "team_id"),
 ]
 
