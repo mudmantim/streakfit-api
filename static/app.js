@@ -589,10 +589,13 @@ function _buildTeamCard(team) {
 // a reload too, not only in the moment the request is sent.
 function _appendPendingJoinRequests(container) {
     api('/api/me/join-requests').then(function (res) {
-        if (!res || res.status !== 200 || !res.data || !res.data.length) return;
+        if (!res || res.status !== 200 || !res.data) return;
         if (!container.isConnected) return;
+        // Tester round 3: a card left from before (the request was approved,
+        // declined or cancelled since) goes when the list comes back empty.
         var old = document.getElementById('team-pending-requests');
         if (old) old.remove();
+        if (!res.data.length) return;
         var wrap = document.createElement('div');
         wrap.className = 'team-card team-pending-requests';
         wrap.id = 'team-pending-requests';
@@ -2103,6 +2106,7 @@ function _buildJoinRequestsSection(data) {
     wrap.appendChild(label);
     api('/api/teams/' + data.id + '/join-requests').then(function (res) {
         if (!res || res.status !== 200) return;
+        if (!res.data || !res.data.length) { wrap.remove(); return; }
         res.data.forEach(function (r) {
             var row = document.createElement('div');
             row.className = 'team-roster-row team-join-request-row';
@@ -2135,6 +2139,9 @@ function _buildJoinRequestsSection(data) {
                                         'POST', { decision: decision });
                     if (out && out.status === 200) {
                         row.remove();
+                        // The last request decided: the section goes too
+                        // (tester round 3), not an empty "Waiting to join".
+                        if (!wrap.querySelector('.team-join-request-row')) wrap.remove();
                         if (decision === 'approve') _loadTeamInfo(data.id);
                     } else {
                         b.disabled = false;

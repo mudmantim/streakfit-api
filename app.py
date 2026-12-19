@@ -9880,14 +9880,33 @@ def _remember_decline(team_id, user_id):
         row.declined_at = datetime.utcnow()
 
 
-def _rotate_invite(invite):
-    """A new code, valid INVITE_CODE_TTL_DAYS from now. Requests still waiting
-    were made with the old code, so they go with it (tester round 2): the
-    owner rotating a code is the owner saying the old one should not work.
-    The caller holds the team lock and commits."""
+def _rotate_invite(invite, cancel_pending=True, removed_user_id=None):
+    """A new code, valid INVITE_CODE_TTL_DAYS from now. The caller holds the
+    team lock and commits.
+
+    Every request still waiting was made with the code being replaced: a code
+    only changes here, and every rotation used to clear the requests, so no
+    waiting request can be older than the current code. What happens to them
+    depends on why the code changes (tester round 3, R3-S1):
+
+    - The owner rotating the code (cancel_pending=True) is the owner saying
+      the old code should not work: the requests made with it go too
+      (tester round 2).
+    - Removing a member (cancel_pending=False) rotates the code only so the
+      removed person cannot walk back in with it (tester round 1, S5). The
+      other people waiting did nothing wrong, and none of them is in yet: the
+      owner still approves or declines each one, and approval re-checks
+      everything a join checks. Cancelling them made them ask again with a
+      code they no longer had. So their requests stay; only a request by the
+      removed person (`removed_user_id`, normally none, since a member has
+      no waiting request) is cancelled."""
     invite.code = _generate_team_invite_code()
     invite.rotated_at = datetime.utcnow()
-    db.session.execute(db.delete(TeamJoinRequest).where(TeamJoinRequest.team_id == invite.team_id))
+    if cancel_pending:
+        db.session.execute(db.delete(TeamJoinRequest).where(TeamJoinRequest.team_id == invite.team_id))
+    elif removed_user_id is not None:
+        db.session.execute(db.delete(TeamJoinRequest).where(
+            TeamJoinRequest.team_id == invite.team_id, TeamJoinRequest.user_id == removed_user_id))
 
 
 def _pending_join_request_count(team_id):
@@ -10217,21 +10236,23 @@ def remove_team_member(team_id, member_user_id):
     # The removed person still knows the code, and with it could walk straight
     # back in (tester round 1, S5). Removing someone rotates it, under the
     # same team lock every join takes before it reads the code.
-    new_code = _rotate_invite_code_locked(team_id)
+    new_code = _rotate_invite_code_locked(team_id, member_user_id)
     db.session.commit()
 
     return jsonify({"message": "Member removed", "invite_code": new_code}), 200
 
 
-def _rotate_invite_code_locked(team_id):
-    """A fresh invite code for `team_id` (the caller holds the team lock and
-    commits). Returns it, or None for a team with no code row."""
+def _rotate_invite_code_locked(team_id, removed_user_id):
+    """A fresh invite code for `team_id` after `removed_user_id` was removed
+    (the caller holds the team lock and commits). Other people's waiting
+    requests are kept (R3-S1, see _rotate_invite). Returns the code, or None
+    for a team with no code row."""
     invite = db.session.execute(
         db.select(TeamInviteCode).where(TeamInviteCode.team_id == team_id)
     ).scalar_one_or_none()
     if invite is None:
         return None
-    _rotate_invite(invite)
+    _rotate_invite(invite, cancel_pending=False, removed_user_id=removed_user_id)
     return invite.code
 
 
@@ -12646,7 +12667,7 @@ def admin_report_action(public_id):
             # untouched, and so is every other team they are in.
             db.session.delete(membership)
             # And the code they know no longer lets them back in (S5).
-            _rotate_invite_code_locked(team_id)
+            _rotate_invite_code_locked(team_id, target_user_id)
         report.status = 'closed'
         report.disposition = 'removed_from_team'
         report.reviewed_at = now
