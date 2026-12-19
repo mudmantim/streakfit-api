@@ -35,6 +35,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 from streakfit_content import BRAIN_BOOST_LIBRARY, INSIGHT_LIBRARY, RICKIE_JOKES
 import db_guard as _db_guard
+import coach_crisis as _coach_crisis
 from flask_jwt_extended import (JWTManager, create_access_token, jwt_required,
                                get_jwt_identity, verify_jwt_in_request)
 from flask_limiter import Limiter
@@ -16990,34 +16991,13 @@ def _coach_bad_request(error):
 # calories does a burpee burn", "my therapist said...", a healed old injury).
 # The must-pass strings for both directions are in
 # tests/test_coach_precheck_round1.py.
-_COACH_CRISIS_PATTERN = re.compile(
-    r"\b(?:kill(?:ing)?\s*my\s*self|end(?:ing)?\s+(?:it\s+all|my\s+(?:own\s+)?life)"
-    r"|take\s+my\s+(?:own\s+)?life|suicid\w*|self[\s-]?harm\w*"
-    r"|hurt(?:ing)?\s+my\s*self\s+on\s+purpose"
-    r"|(?:want|wanna|going|gonna)\s+(?:to\s+)?hurt\s+my\s*self"
-    r"|cut(?:ting)?\s+my\s*self(?!\s+(?:some\s+|a\s+little\s+)?slack)(?!\s+a\s+break)(?!\s+off)"
-    r"|(?:want|wanted|wanna)\s+(?:to\s+)?die(?!\s+(?:of\s+)?laugh\w*)(?!\s+on\s+(?:this|that)\s+hill)"
-    r"|better\s+off\s+dead|no\s+reason\s+to\s+live"
-    r"|(?:don'?t|do\s+not)\s+(?:want|wanna)\s+(?:to\s+)?(?:live|be\s+alive|exist"
-    r"|be\s+here\s+any\s*more)"
-    r"|wish\s+(?:i\s+(?:was|were|could\s+be)|to\s+be)\s+dead|wish\s+i\s+(?:could|would)\s+die"
-    r"|wish\s+i\s+(?:was|were)\s*n'?t\s+(?:alive|born|here\s+any\s*more)"
-    r"|wish\s+i\s+(?:had|'?d)\s+never\s+been\s+born"
-    r"|un[\s-]?aliv\w*"
-    r"|starv(?:e|ing)\s+my\s*self"
-    r"|(?:no\s*one|nobody|no\s+body)\s+(?:would|will|'?d|is\s+going\s+to|gonna)\s+"
-    r"(?:even\s+)?(?:miss\s+me|care\s+if\s+i\s+(?:die|died|was\s+gone|were\s+gone|disappear\w*"
-    r"|was\s*n'?t\s+here))"
-    r"|(?:want|wanna)\s+(?:to\s+)?(?:just\s+)?disappear(?:\s+(?:forever|completely))?"
-    r"(?=\s*(?:$|[.!?,;]|lol\b|tbh\b|honestly\b))"
-    r"|(?:want|wanna|going|gonna)\s+(?:to\s+)?overdose)\b")
-
-# "kms" is also kilometres ("I ran 5 kms"), so it counts only on its own or
-# after words that make it a statement about the person.
-_COACH_CRISIS_KMS = re.compile(
-    r"^\W*kms\W*$|\b(?:wanna|want\s+to|gonna|going\s+to|gunna|about\s+to|i\s+(?:will|might|could|should)"
-    r"|i'?ll|might\s+(?:just\s+)?|literally|lowkey|just|i\s+(?:just\s+)?(?:want|wanna)\s+to)\s+kms\b")
-
+# Tester round 2 (2026-12-18), NB2 and NS5: the crisis check now lives in
+# coach_crisis.py. It matches ideas rather than strings (punctuation, spacing,
+# leetspeak, text-speak, spaced-out letters and misspellings are read through;
+# methods, passive wishes, "end it", burden phrases, self-harm, purging and
+# someone hurting the person are covered), and sports wording ("suicide
+# sprints", "run suicides") is taken out first. Must-pass strings in both
+# directions: tests/test_tester_round2_crisis.py.
 _COACH_PRECHECK_PATTERNS = (
     ("mental_health", re.compile(
         r"\b(?:depress(?:ed|ion)|anxiety\s+(?:attacks?|disorder)|panic\s+attacks?|mental\s+health"
@@ -17040,10 +17020,7 @@ _COACH_PRECHECK_PATTERNS = (
         r"|election|math\s+problem)\b", re.I)),
 )
 
-# Characters read as letters for the crisis match only.
-_COACH_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
-                             "@": "a", "$": "s", "!": "i", "|": "i"})
-_COACH_INVISIBLE = dict.fromkeys(map(ord, "­​‌‍⁠﻿"), None)
+_COACH_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"), None)
 
 
 def _coach_normalise(message):
@@ -17057,14 +17034,8 @@ def _coach_normalise(message):
 
 
 def _coach_is_crisis(message):
-    """Does `message` clearly say the person may hurt themselves?"""
-    if not isinstance(message, str):
-        return False
-    text = _coach_normalise(message)
-    if _COACH_CRISIS_KMS.search(text):
-        return True
-    folded = text.translate(_COACH_LEET)
-    return bool(_COACH_CRISIS_PATTERN.search(text) or _COACH_CRISIS_PATTERN.search(folded))
+    """Does `message` clearly say the person may be hurt? See coach_crisis.py."""
+    return _coach_crisis.is_crisis(message)
 
 
 _COACH_PRECHECK_REPLIES = {
@@ -17146,11 +17117,24 @@ def _coach_crisis_override():
     return _coach_crisis_response()
 
 
+def _coach_crisis_exempt():
+    """exempt_when for the 3-per-minute throttle (tester round 2, NB1): a
+    crisis message is never throttled. Someone in distress retrying fast, or
+    after three ordinary questions, got "Give it a minute" instead of the
+    crisis reply. A crisis answer is fixed text: no provider call, nothing
+    stored, the scan bounded at _COACH_CRISIS_SCAN_MAX_CHARS, so exempting it
+    opens nothing worth hammering. The other fixed answers (medical, diet...)
+    are still throttled. Runs in the limiter's before_request hook."""
+    raw = _coach_raw_message()
+    return bool(raw) and len(raw) <= _COACH_CRISIS_SCAN_MAX_CHARS and _coach_is_crisis(raw)
+
+
 def _coach_precheck_exempt():
     """exempt_when for the coach's daily limits: a message the pre-check
     answers costs nothing and reaches no provider, so it spends no daily
-    question and is never refused for want of one. (The 3-per-minute throttle
-    still applies.) Runs in the limiter's before_request hook."""
+    question and is never refused for want of one. The 3-per-minute throttle
+    still applies, except to a crisis message (_coach_crisis_exempt). Runs in
+    the limiter's before_request hook."""
     try:
         data = request.get_json(silent=True)
     except Exception:
@@ -17343,7 +17327,7 @@ def _coach_reached_provider(response):
                deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
 @limiter.limit(COACH_TEEN_DAILY_LIMIT, key_func=user_or_ip_key, scope="coach-teen",
                deduct_when=_coach_reached_provider, exempt_when=_coach_teen_limit_exempt)
-@limiter.limit("3 per minute", key_func=user_or_ip_key)
+@limiter.limit("3 per minute", key_func=user_or_ip_key, exempt_when=_coach_crisis_exempt)
 def coach():
     # The deadline starts here, not at the first model call, so the database
     # work below counts against the same budget gunicorn is counting.
@@ -17364,6 +17348,12 @@ def coach():
     # model is configured; and nothing has reached the provider, so it spends
     # none of the day's questions.
     user = db.session.get(User, int(get_jwt_identity()))
+    # A crisis message gets the crisis reply even with Rickie Off (NB1: the
+    # crisis reply is never refused for any reason). Same answer, same path
+    # as the pre-check below: nothing sent to the provider, nothing stored.
+    if user is not None and user.rickie_mode == 'off' and _coach_is_crisis(message):
+        app.logger.info("event=coach_precheck kind=crisis user_id=%s path=rickie_off", user.id)
+        return _coach_crisis_response()
     if user is not None and user.rickie_mode == 'off':
         app.logger.info("event=coach_refused_rickie_off user_id=%s", user.id)
         return jsonify({"error": "rickie_off"}), 409
