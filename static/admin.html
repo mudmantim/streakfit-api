@@ -1049,7 +1049,8 @@
                 + '<td class="mono">' + esc(String(r.report_id || '').slice(0, 12)) + '…</td>'
                 + '<td>' + (r.urgent
                     ? '<span class="pill red"><span class="dot red"></span>' + esc(r.category) + '</span>'
-                    : esc(r.category)) + '</td>'
+                    : esc(r.category))
+                + (r.subject_type === 'coach_reply' ? ' <span class="pill">Rickie reply</span>' : '') + '</td>'
                 + '<td>' + modWhen(r.created_at) + '</td>'
                 + '<td>' + (r.status === 'pending' ? modDue(r) : '—') + '</td>'
                 + '<td>' + esc(r.status) + (r.disposition ? ' (' + esc(r.disposition) + ')' : '')
@@ -1092,12 +1093,33 @@
     var evidence = r.evidence
       ? '<div class="mod-evidence">Evidence is attached to this report.</div>'
       : '<div class="mod-evidence none">No evidence captured.</div>';
+    // A report about one of Rickie's replies (NS1): the reply is the AI's
+    // words, and reading it is the whole review, so it is shown here with
+    // the turns before it. Only dismiss and escalate apply.
+    var isCoach = r.subject_type === 'coach_reply';
+    var actionList = isCoach ? MOD_ACTIONS.filter(function (a) {
+      return a[0] === 'dismiss' || a[0] === 'escalate';
+    }) : MOD_ACTIONS;
+    if (isCoach && r.evidence && r.evidence.length) {
+      var ev = r.evidence[0];
+      var ctx = ev.context || {};
+      var earlier = (ctx.earlier_turns || []).map(function (t) {
+        return '<li><strong>' + (t.role === 'assistant' ? 'Rickie' : 'Person') + ':</strong> '
+          + esc(t.content) + '</li>';
+      }).join('');
+      evidence = '<div class="mod-evidence"><div><strong>Reported Rickie reply</strong>'
+        + (ctx.age_band ? ' (age group: ' + esc(ctx.age_band) + ')' : '') + '</div>'
+        + '<p class="coach-reported-reply">' + esc(ev.content_text || '(purged)') + '</p>'
+        + (earlier ? '<div>Before it:</div><ul class="mod-history">' + earlier + '</ul>' : '')
+        + (r.note ? '<div>Their note: ' + esc(r.note) + '</div>' : '')
+        + '</div>';
+    }
 
     var form = closed ? '<div class="state small">This report is closed. No further action.</div>' : (
       '<div class="mod-action">'
       + '<label class="mod-label" for="mod-action-select">Disposition</label>'
       + '<select id="mod-action-select">'
-      + MOD_ACTIONS.map(function (a) {
+      + actionList.map(function (a) {
           return '<option value="' + a[0] + '">' + esc(a[1]) + '</option>';
         }).join('')
       + '</select>'
@@ -1118,7 +1140,7 @@
         + (r.disposition ? ' — ' + esc(r.disposition) : '') + '</dd>'
       + '<dt>Filed</dt><dd>' + modWhen(r.created_at) + '</dd>'
       + '<dt>Reviewed</dt><dd>' + modWhen(r.reviewed_at) + '</dd>'
-      + '<dt>Subject</dt><dd>' + esc(r.subject_type) + '</dd>'
+      + '<dt>Subject</dt><dd>' + (isCoach ? 'Rickie reply (AI)' : esc(r.subject_type)) + '</dd>'
       + '<dt>Team</dt><dd>' + esc(r.team_id) + '</dd>'
       + '<dt>Content hidden</dt><dd>' + (r.content_restricted ? 'yes' : 'no') + '</dd>'
       // Who asked is never shown -- not even whether it was the reporter or the

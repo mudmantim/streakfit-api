@@ -4677,3 +4677,77 @@ body.no-ask-rickie .coach-panel {
     gap: .4rem;
 }
 .team-pending-line { margin: 0; }
+
+/* --- Ask Rickie: break reminder and Report (NS1, 2026-12-18) -------------- */
+.coach-break-nudge {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem .75rem;
+    margin: .25rem 0 .5rem;
+    padding: .6rem .8rem;
+    border-radius: 10px;
+    background: var(--amber-light, #fef3c7);
+    color: var(--gray-700, #333);
+    border: 1px solid var(--amber, #f59e0b);
+    font-size: .88rem;
+}
+.coach-break-text { margin: 0; flex: 1 1 14rem; line-height: 1.5; }
+.coach-break-dismiss {
+    min-height: 44px;
+    padding: .35rem .8rem;
+    border-radius: 8px;
+    border: 1px solid var(--gray-300, #ccc);
+    background: var(--white, #fff);
+    color: var(--gray-700, #333);
+    font-size: .82rem;
+    cursor: pointer;
+}
+.coach-break-dismiss:focus-visible,
+.coach-report-btn:focus-visible,
+.coach-report-cancel:focus-visible { outline: 2px solid var(--indigo, #4f46e5); outline-offset: 2px; }
+
+.coach-report-row { margin-top: .3rem; }
+.coach-report-btn {
+    background: none;
+    border: none;
+    padding: .2rem .1rem;
+    min-height: 32px;
+    font-size: .75rem;
+    color: var(--gray-500, #666);
+    text-decoration: underline;
+    cursor: pointer;
+}
+.coach-report-btn:disabled { text-decoration: none; cursor: default; }
+.coach-report-form {
+    margin-top: .35rem;
+    padding: .5rem .6rem;
+    border-radius: 8px;
+    background: var(--white, #fff);
+    border: 1px solid var(--gray-200, #e5e5e5);
+    font-size: .82rem;
+}
+.coach-report-form fieldset { border: none; margin: 0; padding: 0; }
+.coach-report-form legend { font-weight: 700; margin-bottom: .25rem; }
+.coach-report-reason { display: flex; align-items: center; gap: .35rem; min-height: 36px; cursor: pointer; }
+.coach-report-note-label { display: block; margin-top: .35rem; }
+.coach-report-note {
+    width: 100%;
+    margin-top: .2rem;
+    font: inherit;
+    padding: .35rem .45rem;
+    border-radius: 6px;
+    border: 1px solid var(--gray-300, #ccc);
+    resize: vertical;
+}
+.coach-report-actions { display: flex; gap: .5rem; margin-top: .45rem; }
+.coach-report-send, .coach-report-cancel { min-height: 40px; font-size: .82rem; }
+.coach-report-cancel {
+    background: none;
+    border: 1px solid var(--gray-300, #ccc);
+    border-radius: 8px;
+    padding: .3rem .8rem;
+    cursor: pointer;
+}
+.coach-report-status:empty { display: none; }
+.coach-report-status, .coach-report-done { margin: .35rem 0 0; font-size: .8rem; color: var(--gray-600, #555); }

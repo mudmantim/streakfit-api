@@ -22,6 +22,11 @@ that stops a stalled model from freezing the one worker is reported there.
 The last check is Rickie Off, as user "b" (its own per-minute allowance): an
 account that has turned Rickie off is refused with 409 rickie_off before the
 model, whatever the page shows. b is a throwaway qa_smoke_* account.
+
+Then NS1: /api/me carries the break-reminder settings, and the Report control
+on Rickie's replies is refused without a login, with a team reason, and for a
+reply that is not the caller's. Three report requests, all refused, nothing
+filed.
 """
 import os
 import sys
@@ -71,6 +76,31 @@ def run(api, results, scenario):
                   and (payload or {}).get("error") == "rickie_off",
                   f"patch={s_off} status={status} payload={payload}")
     api.request("PATCH", "/api/me", token=token_b, body={"rickie_mode": "full"})
+
+    # NS1 (2026-12-18): the break reminder's settings reach the page, and the
+    # Report control on Rickie's replies goes through /api/reports. All
+    # refusals, so nothing is filed and no model is called.
+    status, me = api.request("GET", "/api/me", token=token)
+    results.check("coach.break_settings_in_me",
+                  status == 200 and "coach_break" in (me or {}),
+                  f"status={status} has_key={'coach_break' in (me or {})}")
+
+    status, _ = api.request("POST", "/api/reports", body={
+        "subject_type": "coach_reply", "subject_ref": "1", "category": "harmful"})
+    results.check("coach.reply_report_requires_login", status == 401, f"status={status}")
+
+    status, payload = api.request("POST", "/api/reports", token=token, body={
+        "subject_type": "coach_reply", "subject_ref": "1", "category": "spam"})
+    results.check("coach.reply_report_has_its_own_reasons",
+                  status == 400 and (payload or {}).get("categories")
+                  == ["harmful", "unsafe_advice", "inappropriate_content", "other"],
+                  f"status={status} payload={payload}")
+
+    status, payload = api.request("POST", "/api/reports", token=token, body={
+        "subject_type": "coach_reply", "subject_ref": "not-a-reply", "category": "harmful"})
+    results.check("coach.reply_report_only_for_your_own_reply",
+                  status == 404 and (payload or {}).get("error") == "not_found",
+                  f"status={status} payload={payload}")
 
     return scenario
 

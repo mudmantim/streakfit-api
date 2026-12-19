@@ -975,9 +975,10 @@ def can(user, capability, record=False):
 # Ask Rickie too. Their safeguards are the adults' (narrow topics, the
 # pre-check with its crisis reply, the 70-word server trim, the global cap)
 # plus a lower daily cap (COACH_TEEN_DAILY_LIMIT) and an age line in Rickie's
-# context. Under 13 stays in Kids mode, which has no Rickie. Still NOT built:
-# an AI disclosure on the coach panel and a report button on Rickie's replies
-# (see REVIEW_NOTES.md). STREAKFIT_TEEN_CAPABILITIES=teams,team_chat,team_photos
+# context. Under 13 stays in Kids mode, which has no Rickie. Also in place
+# (REVIEW_NOTES.md, NS1): the AI disclosure on the coach panel, a break
+# reminder (_coach_break_policy) and a Report control on each of Rickie's
+# replies (_create_coach_reply_report). STREAKFIT_TEEN_CAPABILITIES=teams,team_chat,team_photos
 # turns Ask Rickie back off for teens without a deploy.
 TEEN_DEFAULT_CAPABILITIES = frozenset({CAP_TEAMS, CAP_TEAM_CHAT, CAP_TEAM_PHOTOS,
                                        CAP_ASK_RICKIE})
@@ -6186,6 +6187,10 @@ def get_me():
         "xp_required": level_info['xp_required'],
         "xp_to_next_level": level_info['xp_to_next'],
         **_age_state_for(user),
+        # The Ask Rickie break reminder's settings for this person, or null
+        # (adults, by default). The page uses it for the late-night check,
+        # which needs the device's own clock (NS1).
+        "coach_break": _coach_break_policy(user),
     }), 200
 
 
@@ -6248,7 +6253,7 @@ def set_my_age():
                         "message": AGE_SCREEN_MESSAGES['age_already_set']}), 409
     db.session.refresh(user)
     app.logger.info("event=age_band_recorded user_id=%s", user.id)
-    return jsonify(_age_state_for(user)), 200
+    return jsonify(_age_state_for(user) | {"coach_break": _coach_break_policy(user)}), 200
 
 
 @app.route('/api/me', methods=['PATCH'])
@@ -6784,6 +6789,24 @@ def _export_more(user, user_id):
         db.select(Report).where(Report.reporter_user_id == user_id)
         .order_by(Report.created_at.asc())
     ).scalars().all()
+    # A report about one of Rickie's replies keeps a copy of that reply and
+    # the turns before it: the person's own conversation, so it is theirs to
+    # see (NS1). Team-content evidence stays operator-only, as before -- it is
+    # somebody else's words.
+    coach_report_copies = {}
+    coach_report_ids = [r.id for r in reports if r.subject_type == 'coach_reply']
+    if coach_report_ids:
+        for e in db.session.execute(
+                db.select(ReportEvidence).where(
+                    ReportEvidence.report_id.in_(coach_report_ids),
+                    ReportEvidence.content_type == 'coach_reply')).scalars():
+            ctx = json.loads(e.context_json) if e.context_json else {}
+            coach_report_copies[e.report_id] = {
+                "reply": e.content_text,
+                "earlier_turns": ctx.get("earlier_turns", []) if e.content_text else [],
+                "kept_until": "deleted %d days after the report is closed"
+                              % EVIDENCE_RETENTION_DAYS_AFTER_CLOSURE,
+            }
     appeals = db.session.execute(
         db.select(Appeal).where(Appeal.user_id == user_id)
         .order_by(Appeal.created_at.asc())
@@ -6854,7 +6877,9 @@ def _export_more(user, user_id):
         "reports_filed": [
             {"id": r.public_id, "category": r.category, "about": r.subject_type,
              "note": r.note, "status": r.status, "filed_at": _iso(r.created_at),
-             "reviewed_at": _iso(r.reviewed_at)} for r in reports],
+             "reviewed_at": _iso(r.reviewed_at),
+             **({"rickie_reply": coach_report_copies.get(r.id)}
+                if r.subject_type == 'coach_reply' else {})} for r in reports],
         "appeals": [_serialize_appeal(a) for a in appeals],
         "memory_book": _memory_book_payload(),
     }
@@ -11609,10 +11634,25 @@ REPORT_CATEGORIES = (
 # See docs/moderation/policy.md -- OPEN DECISION 2 if this should widen.
 AUTO_RESTRICT_CATEGORIES = ('child_safety',)
 
-SUBJECT_TYPES = ('user', 'message', 'photo', 'challenge')
+SUBJECT_TYPES = ('user', 'message', 'photo', 'challenge', 'coach_reply')
+
+# Reporting one of Rickie's replies (owner decision 2026-12-18, NS1). Its own
+# reasons, because "harassment" or "spam" make no sense about an AI reply and
+# a person picking from the wrong list picks "other". Accepted only with
+# subject_type coach_reply; the team reasons are refused for it, and these
+# for team content.
+COACH_REPORT_CATEGORIES = (
+    'harmful',
+    'unsafe_advice',
+    'inappropriate_content',
+    'other',
+)
+# How many stored turns before the reported reply are copied into the
+# evidence, so a reviewer sees what it was answering.
+COACH_REPORT_CONTEXT_TURNS = 4
 
 
-REVIEW_WINDOW_HOURS = {'child_safety': 24}
+REVIEW_WINDOW_HOURS = {'child_safety': 24, 'harmful': 24}
 REVIEW_WINDOW_DEFAULT_HOURS = 72
 
 # How long BEFORE a deadline to say so. A quarter of the window in each case,
@@ -11620,7 +11660,7 @@ REVIEW_WINDOW_DEFAULT_HOURS = 72
 # its own: six hours left of a child-safety day, eighteen of an ordinary
 # three. Expressed as hours rather than a fraction so an operator reading
 # this file does not have to do arithmetic to know when they will be told.
-REVIEW_APPROACHING_HOURS = {'child_safety': 6}
+REVIEW_APPROACHING_HOURS = {'child_safety': 6, 'harmful': 6}
 REVIEW_APPROACHING_DEFAULT_HOURS = 18
 
 # The owner's retention decisions, in one place so a reader can check them
@@ -12099,9 +12139,14 @@ def create_report():
     data = request.get_json(silent=True) or {}
 
     category = (data.get('category') or '').strip()
-    if category not in REPORT_CATEGORIES:
+    # One of Rickie's replies has its own short list of reasons (NS1).
+    is_coach = (data.get('subject_type') or '').strip() == 'coach_reply'
+    allowed = COACH_REPORT_CATEGORIES if is_coach else REPORT_CATEGORIES
+    if category not in allowed:
         return jsonify({"error": "Choose a reason for the report.",
-                        "categories": list(REPORT_CATEGORIES)}), 400
+                        "categories": list(allowed)}), 400
+    if is_coach:
+        return _create_coach_reply_report(user_id, data, category)
 
     # A reporting restriction NEVER reaches an urgent safety report.
     #
@@ -12253,6 +12298,89 @@ def create_report():
         "status": report.status,
         "message": "Thanks — someone will look at this.",
     }), 201
+
+
+def _create_coach_reply_report(user_id, data, category):
+    """Report one of Rickie's replies to the caller (NS1).
+
+    Fits the existing report system rather than beside it: one Report row
+    (subject_type coach_reply, subject_ref the stored reply's id, no team, no
+    reported person -- the author is the AI) and one ReportEvidence snapshot
+    holding the reply and the few turns before it. The operator queue,
+    deadlines, evidence retention, legal hold, the export and the
+    account-deletion rules all apply unchanged.
+
+    Only the caller's OWN stored reply can be reported; anything else -- not
+    theirs, not a reply, already pruned or forgotten -- is the same 404. The
+    reply text comes from the database, never from the request.
+
+    Not stopped by a reporting restriction: that exists to protect people
+    from false reports, and a report about Rickie names nobody.
+    Reporting the same reply twice files nothing new and gets the same calm
+    receipt, so a double tap is harmless.
+    """
+    raw_ref = (data.get('subject_ref') or '')
+    raw_ref = raw_ref.strip() if isinstance(raw_ref, str) else str(raw_ref)
+    if not raw_ref.isdigit() or len(raw_ref) > 18:
+        return jsonify({"error": "not_found"}), 404
+    turn = db.session.get(CoachTurn, int(raw_ref))
+    if turn is None or turn.user_id != user_id or turn.role != 'assistant':
+        return jsonify({"error": "not_found"}), 404
+    note = data.get('note')
+    note = (note.strip()[:2000] or None) if isinstance(note, str) else None
+
+    receipt = {"status": "pending",
+               "message": "Thanks for telling us. We'll take a look at that reply."}
+    existing = db.session.execute(
+        db.select(Report).where(Report.reporter_user_id == user_id,
+                                Report.subject_type == 'coach_reply',
+                                Report.subject_ref == raw_ref)
+    ).scalars().first()
+    if existing is not None:
+        return jsonify(receipt | {"report_id": existing.public_id,
+                                  "status": existing.status}), 200
+
+    alive = _lock_moderation_subjects(user_id, None)
+    if user_id not in alive:
+        db.session.rollback()
+        return jsonify({"error": "User not found"}), 404
+
+    before = db.session.execute(
+        db.select(CoachTurn).where(CoachTurn.user_id == user_id, CoachTurn.id < turn.id)
+        .order_by(CoachTurn.id.desc()).limit(COACH_REPORT_CONTEXT_TURNS)
+    ).scalars().all()
+    before.reverse()
+    user = db.session.get(User, user_id)
+
+    now = datetime.utcnow()
+    report = Report(
+        public_id=uuid.uuid4().hex,
+        reporter_user_id=user_id,
+        reported_user_id=None,
+        team_id=None,
+        category=category,
+        subject_type='coach_reply',
+        subject_ref=raw_ref,
+        note=note,
+        created_at=now,
+        due_at=_review_due_at(category, now),
+    )
+    db.session.add(report)
+    db.session.flush()
+    db.session.add(ReportEvidence(
+        report_id=report.id, content_type='coach_reply',
+        content_text=turn.content,
+        author_user_id=None,
+        context_json=json.dumps({
+            "reply_written_at": turn.created_at.isoformat() if turn.created_at else None,
+            "age_band": _age_band(user),
+            "model": COACH_MODEL,
+            "earlier_turns": [{"role": t.role, "content": t.content,
+                               "written_at": t.created_at.isoformat() if t.created_at else None} for t in before],
+        })))
+    db.session.commit()
+    app.logger.info("event=coach_reply_reported category=%s", category)
+    return jsonify(receipt | {"report_id": report.public_id}), 201
 
 
 # --- Moderation: operator review ---------------------------------------------
@@ -12535,6 +12663,7 @@ MODERATION_ACTIONS = (
     'lift_suspension',
     'remove_from_team',
 )
+COACH_REPLY_ACTIONS = ('dismiss', 'escalate')
 
 
 @app.route('/api/admin/reports/<string:public_id>/action', methods=['POST'])
@@ -12559,6 +12688,14 @@ def admin_report_action(public_id):
         return jsonify({"error": "Unknown action.",
                         "actions": list(MODERATION_ACTIONS)}), 400
     note = (data.get('note') or '').strip()[:2000] or None
+
+    # A report about one of Rickie's replies names no person, team or shared
+    # content: only deciding it applies (NS1). What fixing Rickie takes is a
+    # change to his instructions, not an action on an account.
+    if report.subject_type == 'coach_reply' and action not in COACH_REPLY_ACTIONS:
+        return jsonify({"error": "Only dismiss or escalate apply to a report "
+                                 "about a Rickie reply.",
+                        "actions": list(COACH_REPLY_ACTIONS)}), 400
 
     # The action's target comes from the REPORT, not from the request body.
     #
@@ -17428,6 +17565,133 @@ def _coach_teen_limit_exempt():
     return _coach_precheck_exempt() or not _coach_requester_is_teen()
 
 
+# ── Ask Rickie break reminder (owner decision 2026-12-18, NS1) ───────────────
+#
+# A gentle, non-blocking nudge in Rickie's panel. Teens only by default;
+# adults are unaffected unless STREAKFIT_COACH_BREAK_BANDS says otherwise.
+#
+# Two triggers:
+#   * long session (server): a "session" is a run of the person's messages
+#     with no gap longer than STREAKFIT_COACH_BREAK_IDLE_MINUTES (10). When
+#     the run first spans STREAKFIT_COACH_BREAK_MINUTES (20) -- and again at
+#     each further multiple -- the reply carries break_nudge "long_session".
+#     Time, not turns, by default: a teen has 3 questions a day, so a turn
+#     count would only ever fire on the last of them, which is the daily cap
+#     talking, not a break reminder. STREAKFIT_COACH_BREAK_TURNS (default 0,
+#     off) adds a turn trigger for when the caps are raised. The decision is
+#     stateless (it fires only on the message that crosses a threshold), so
+#     it cannot repeat on every reply; the page also keeps a cooldown.
+#   * late night (page): the server does not know anyone's timezone, so the
+#     page checks the device's own clock against STREAKFIT_COACH_LATE_NIGHT
+#     ("23-6", or "off") when the panel opens and after each reply.
+COACH_BREAK_BANDS_DEFAULT = (AGE_TEEN,)
+COACH_BREAK_MINUTES_DEFAULT = 20
+COACH_BREAK_IDLE_MINUTES_DEFAULT = 10
+COACH_BREAK_TURNS_DEFAULT = 0
+COACH_BREAK_COOLDOWN_MINUTES_DEFAULT = 60
+COACH_BREAK_LATE_NIGHT_DEFAULT = (23, 6)
+
+
+def _coach_break_env_int(name, default, lo, hi):
+    raw = (os.environ.get(name) or '').strip()
+    if not raw:
+        return default
+    try:
+        return max(lo, min(hi, int(raw)))
+    except ValueError:
+        return default
+
+
+def _coach_break_bands():
+    """Bands that get the break reminder. Unset: teens. "none": nobody.
+    Otherwise a comma list of "teen" and "adult"; unknown names are ignored."""
+    raw = (os.environ.get('STREAKFIT_COACH_BREAK_BANDS') or '').strip().lower()
+    if not raw:
+        return COACH_BREAK_BANDS_DEFAULT
+    if raw == 'none':
+        return ()
+    wanted = [p.strip() for p in raw.split(',')]
+    return tuple(b for b in (AGE_TEEN, AGE_ADULT) if b in wanted)
+
+
+def _coach_break_late_night():
+    """(start_hour, end_hour) on the device's clock, or None when off."""
+    raw = (os.environ.get('STREAKFIT_COACH_LATE_NIGHT') or '').strip().lower()
+    if not raw:
+        return COACH_BREAK_LATE_NIGHT_DEFAULT
+    if raw in ('off', 'none', '0'):
+        return None
+    m = re.fullmatch(r'(\d{1,2})\s*-\s*(\d{1,2})', raw)
+    if not m:
+        return COACH_BREAK_LATE_NIGHT_DEFAULT
+    start, end = int(m.group(1)), int(m.group(2))
+    if not (0 <= start <= 23 and 0 <= end <= 23) or start == end:
+        return COACH_BREAK_LATE_NIGHT_DEFAULT
+    return start, end
+
+
+def _coach_break_policy(user):
+    """The break-reminder settings for this person, or None if they get none."""
+    if user is None or _age_band(user) not in _coach_break_bands():
+        return None
+    late = _coach_break_late_night()
+    return {
+        "minutes": _coach_break_env_int('STREAKFIT_COACH_BREAK_MINUTES',
+                                        COACH_BREAK_MINUTES_DEFAULT, 0, 600),
+        "idle_minutes": _coach_break_env_int('STREAKFIT_COACH_BREAK_IDLE_MINUTES',
+                                             COACH_BREAK_IDLE_MINUTES_DEFAULT, 1, 240),
+        "turns": _coach_break_env_int('STREAKFIT_COACH_BREAK_TURNS',
+                                      COACH_BREAK_TURNS_DEFAULT, 0, 100),
+        "cooldown_minutes": _coach_break_env_int('STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES',
+                                                 COACH_BREAK_COOLDOWN_MINUTES_DEFAULT, 0, 1440),
+        "late_night": {"start": late[0], "end": late[1]} if late else None,
+    }
+
+
+def _coach_break_due(times, policy):
+    """Given the person's message times (oldest first, the newest being the
+    one just answered), is a long-session nudge due on this reply?
+
+    Fires only on the message that crosses a threshold, so it cannot repeat
+    on every reply. Pure, so it is tested without a clock."""
+    if not policy or not times:
+        return None
+    idle = timedelta(minutes=policy["idle_minutes"])
+    start = len(times) - 1
+    while start > 0 and times[start] - times[start - 1] <= idle:
+        start -= 1
+    session = times[start:]
+    now = session[-1]
+    minutes = policy["minutes"]
+    if minutes and len(session) >= 2:
+        block = timedelta(minutes=minutes)
+        span_now = now - session[0]
+        span_before = session[-2] - session[0]
+        if span_now >= block and (span_now // block) > (span_before // block):
+            return "long_session"
+    turns = policy["turns"]
+    if turns and len(session) % turns == 0:
+        return "long_session"
+    return None
+
+
+def _coach_break_nudge_for(user_id, policy):
+    """Read the person's stored message times and decide. Never raises: a
+    break reminder must not take a reply down."""
+    if not policy:
+        return None
+    try:
+        rows = db.session.execute(
+            db.select(CoachTurn.created_at)
+            .where(CoachTurn.user_id == user_id, CoachTurn.role == 'user')
+            .order_by(CoachTurn.id.asc())
+        ).scalars().all()
+        return _coach_break_due([t for t in rows if t is not None], policy)
+    except Exception as exc:
+        app.logger.warning("event=coach_break_check_failed error=%s", type(exc).__name__)
+        return None
+
+
 def _coach_global_daily_cap():
     raw = os.environ.get('STREAKFIT_COACH_GLOBAL_DAILY_CAP')
     if raw is None or not raw.strip():
@@ -17765,9 +18029,23 @@ def coach():
         _coach_breaker_success()
         # Persist the human-facing exchange and fold any explicit facts into Coach
         # Notes. Wrapped so a memory hiccup can never take the reply down.
+        body = {"reply": reply}
         if user_id is not None:
             try:
                 _persist_coach_interaction(user_id, message, reply)
+                # The stored reply's id, for the Report control (NS1). Only a
+                # stored reply can be reported: the report snapshots it.
+                saved = db.session.execute(
+                    db.select(CoachTurn.id).where(CoachTurn.user_id == user_id,
+                                                  CoachTurn.role == 'assistant')
+                    .order_by(CoachTurn.id.desc()).limit(1)).scalar()
+                if saved is not None:
+                    body["reply_id"] = str(saved)
+                nudge = _coach_break_nudge_for(user_id, _coach_break_policy(user))
+                if nudge:
+                    body["break_nudge"] = nudge
+                    app.logger.info("event=coach_break_nudge user_id=%s kind=%s",
+                                    user_id, nudge)
             except Exception as exc:
                 # Rollback already happened inside _persist_coach_interaction;
                 # the reply still returns.
@@ -17783,7 +18061,7 @@ def coach():
                 _COACH_HEALTH['last_persist_failure'] = type(exc).__name__
                 app.logger.warning('coach memory persist failed: %s',
                                    type(exc).__name__)
-        return jsonify({"reply": reply}), 200
+        return jsonify(body), 200
     except Exception as exc:
         # Was swallowed entirely. A live evaluation that starts returning 503s
         # left nothing behind to say whether it was the key, the network, the

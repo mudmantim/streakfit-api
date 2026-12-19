@@ -50,12 +50,64 @@ or any other law.
    - a crisis message is answered with the crisis reply past every limit
      (per-minute, daily, teen, app-wide) and with Rickie Off (tester round 2,
      NB1).
-   **Not built yet:** a break reminder and a report button on Rickie's
-   replies (two of the safeguards the 2026-11-17 decision named before teens
-   could have Ask Rickie). Both wait for the owner's decision (tester round
-   2, NS1), as does whether a teen may create a team and approve adults into
-   it (NS3). The real model's crisis handling has not been evaluated; every
-   test so far used a stub. Under 13 stays in Kids mode, which has no Rickie.
+   - **Break reminder** (NS1, owner decision 2026-12-18 "build both before
+     teens use Rickie"; one of the 2026-11-17 prerequisites). A gentle,
+     non-blocking note at the top of Rickie's panel, in his voice, with a
+     "Thanks, Rickie" button to dismiss it. Teens only by default; adults
+     get nothing unless `STREAKFIT_COACH_BREAK_BANDS=teen,adult` (`none`
+     turns it off). Two triggers:
+     - *Long session (server):* a session is a run of the person's messages
+       with no gap over 10 minutes. The reply to the message that first
+       makes the run span 20 minutes (and each further 20) carries
+       `break_nudge: "long_session"`. Time rather than turns, because a teen
+       has only 3 questions a day, so a turn count would only fire on the
+       last one. That is the cap, not a break. It is stateless: it fires only
+       on the message that crosses a threshold, so it cannot repeat on every
+       reply. The window is the stored turns (the last 10), which is plenty
+       at 3 a day.
+     - *Late night (page):* the server does not know anyone's timezone, so
+       the page checks the device's own clock (23:00 to 06:00 by default)
+       when the panel opens and after each reply. The time is not sent.
+     The page shows at most one note per hour on a device (localStorage).
+     It is `role="status"` with `aria-live="polite"`, has hidden "Break
+     reminder from Rickie:" text for screen readers, is a real button for
+     the keyboard, and never disables the input. Settings:
+     `STREAKFIT_COACH_BREAK_MINUTES` (20; 0 = off),
+     `STREAKFIT_COACH_BREAK_IDLE_MINUTES` (10), `STREAKFIT_COACH_BREAK_TURNS`
+     (0 = off), `STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES` (60) and
+     `STREAKFIT_COACH_LATE_NIGHT` ("23-6", or "off"). `/api/me` sends them
+     as `coach_break` (null for anyone without the reminder).
+     SB 243's "every three hours" is far longer than 20 minutes, so the
+     default is stricter than that reading.
+   - **Report on each of Rickie's replies** (NS1; the other 2026-11-17
+     prerequisite, and Play's in-app reporting rule for AI content). A small
+     "Report" link under every stored reply, for everyone. It opens a short
+     form: Harmful, Wrong or unsafe advice, Inappropriate, Something else,
+     and an optional note. It goes through the existing report system
+     (`POST /api/reports`, `subject_type: coach_reply`, same 10-an-hour
+     limit, same bearer-token auth): one `Report` (no team, no reported
+     person) and one `ReportEvidence` with the reply and the 4 stored turns
+     before it, copied from the database, never from the request. Only the
+     person's own stored reply can be reported; anything else is the same
+     404. Reporting the same reply twice files nothing new. A reporting
+     restriction does not block it (it names nobody). "Harmful" is due in
+     24 hours like `child_safety`; the rest in 72. It appears in the
+     operator queue at `/admin` marked "Rickie reply", where the detail
+     shows the reply and the turns before it and offers only Dismiss and
+     Escalate. The copy is in the person's data export
+     (`reports_filed[].rickie_reply`), survives "Forget our conversations"
+     and the 30-day expiry, and is deleted 30 days after the report closes
+     like other report text (privacy page updated). The receipt is calm:
+     "Thanks for telling us. We'll take a look at that reply."
+     **For Tim:** as with every report, a pending one the person filed makes
+     their own account deletion wait until it is decided. That is the
+     existing rule; you may want it not to apply to reports about Rickie.
+   **Still waiting for the owner:** whether a teen may create a team and
+   approve adults into it (tester round 2, NS3); team rules are unchanged
+   here. **Not built:** the real model's crisis handling has not been evaluated;
+   every test so far used a stub. Under 13 stays in Kids mode, which has no
+   Rickie.
+
 7. **The privacy page** (`pages/privacy.html`): every `TIM CHECK` comment is
    a fact the code cannot supply. `STREAKFIT_PRIVACY_PAGE_PUBLISHED=1` does
    not publish it while any `TIM CHECK:` item or the `[EFFECTIVE DATE]`

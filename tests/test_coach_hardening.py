@@ -237,7 +237,10 @@ def test_a_healthy_provider_still_answers(client, provider):
     token = register_and_login(client, "d48_ok")
     resp, _ = _ask(client, token)
     assert resp.status_code == 200
-    assert resp.get_json() == {"reply": "Hi from the lab."}
+    body = resp.get_json()
+    assert body["reply"] == "Hi from the lab."
+    # Since NS1 a stored reply also carries its id, for the Report control.
+    assert set(body) == {"reply", "reply_id"} and body["reply_id"].isdigit()
 
 
 def test_after_repeated_stalls_the_next_question_fails_fast_without_a_provider_call(client, provider):

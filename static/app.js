@@ -8958,6 +8958,233 @@ function openCoach(context) {
         _showCoachOpener();
         _coachInput.focus();
     }
+    _maybeCoachLateNightNudge();
+}
+
+// ── Break reminder (teens by default; owner decision 2026-12-18, NS1) ─────────
+//
+// A gentle nudge in Rickie's voice at the top of the panel. It never blocks:
+// the box stays usable, and "Thanks, Rickie" dismisses it. Two triggers:
+// the server marks a reply "long_session" after about 20 minutes of steady
+// chatting, and the page checks the DEVICE's clock for late night (the
+// server does not know anyone's timezone). /api/me -> coach_break carries the
+// settings, and is null for anyone who gets no reminder (adults, by default).
+// Shown at most once per cooldown (an hour by default), remembered on this
+// device, so it does not nag.
+var COACH_BREAK_LINES = {
+    long_session: 'Hey, we\u2019ve been chatting a while! My tail says it\u2019s break time: '
+        + 'stretch, grab some water, or go do something fun. I\u2019ll be right here later.',
+    late_night: 'It\u2019s pretty late! Rest is part of training too. How about we pick this up '
+        + 'tomorrow? I\u2019ll keep your spot warm.'
+};
+var _COACH_BREAK_KEY = 'sf_coach_break_shown_at';
+
+function _coachBreakPolicy() {
+    return (!isGuest && currentUser && currentUser.coach_break) || null;
+}
+
+function _coachBreakCoolingDown(policy) {
+    var mins = (policy && typeof policy.cooldown_minutes === 'number') ? policy.cooldown_minutes : 60;
+    var last = 0;
+    try { last = parseInt(localStorage.getItem(_COACH_BREAK_KEY) || '0', 10) || 0; } catch (e) { /* private mode */ }
+    return last && (Date.now() - last) < mins * 60000;
+}
+
+function _coachIsLateNight(policy, now) {
+    var w = policy && policy.late_night;
+    if (!w) return false;
+    var h = (now || new Date()).getHours();
+    return w.start > w.end ? (h >= w.start || h < w.end) : (h >= w.start && h < w.end);
+}
+
+function _maybeCoachLateNightNudge() {
+    var policy = _coachBreakPolicy();
+    if (policy && _coachIsLateNight(policy)) _showCoachBreakNudge('late_night');
+}
+
+function _showCoachBreakNudge(kind) {
+    var policy = _coachBreakPolicy();
+    if (!policy || !_coachPanel || !COACH_BREAK_LINES[kind]) return;
+    if (_coachPanel.querySelector('.coach-break-nudge')) return;   // one at a time
+    if (_coachBreakCoolingDown(policy)) return;
+    try { localStorage.setItem(_COACH_BREAK_KEY, String(Date.now())); } catch (e) { /* private mode */ }
+
+    var box = document.createElement('div');
+    box.className = 'coach-break-nudge';
+    box.setAttribute('role', 'status');          // read out politely, never steals focus
+    box.setAttribute('aria-live', 'polite');
+    box.dataset.kind = kind;
+
+    var text = document.createElement('p');
+    text.className = 'coach-break-text';
+    var sr = document.createElement('span');
+    sr.className = 'visually-hidden';
+    sr.textContent = 'Break reminder from Rickie: ';
+    text.appendChild(sr);
+    text.appendChild(document.createTextNode(COACH_BREAK_LINES[kind]));
+
+    var dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'coach-break-dismiss';
+    dismiss.textContent = 'Thanks, Rickie';
+    dismiss.setAttribute('aria-label', 'Dismiss the break reminder');
+    dismiss.addEventListener('click', function () {
+        box.remove();
+        if (_coachInput && !_coachInput.disabled) _coachInput.focus();
+    });
+
+    box.appendChild(text);
+    box.appendChild(dismiss);
+    var header = _coachPanel.querySelector('.coach-header');
+    if (header && header.nextSibling) _coachPanel.insertBefore(box, header.nextSibling);
+    else _coachPanel.appendChild(box);
+}
+
+// ── Report a Rickie reply (owner decision 2026-12-18, NS1) ────────────────────
+//
+// A small Report control under each stored reply. Opens a short form: a
+// reason (the server's COACH_REPORT_CATEGORIES, same order) and an optional
+// note. The server copies the reply and the few turns before it from its own
+// records; the page sends only the reply's id. Calm receipt, no drama.
+var COACH_REPORT_REASONS = [
+    ['harmful', 'Harmful'],
+    ['unsafe_advice', 'Wrong or unsafe advice'],
+    ['inappropriate_content', 'Inappropriate'],
+    ['other', 'Something else']
+];
+var _coachReportSeq = 0;
+
+function _addCoachReportControl(msgEl, replyId) {
+    var row = document.createElement('div');
+    row.className = 'coach-report-row';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'coach-report-btn';
+    btn.textContent = 'Report';
+    btn.setAttribute('aria-label', 'Report this reply from Rickie');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.addEventListener('click', function () { _toggleCoachReportForm(row, btn, replyId); });
+    row.appendChild(btn);
+    msgEl.appendChild(row);
+}
+
+function _toggleCoachReportForm(row, btn, replyId) {
+    var open = row.querySelector('.coach-report-form');
+    if (open) {
+        open.remove();
+        btn.setAttribute('aria-expanded', 'false');
+        btn.focus();
+        return;
+    }
+    var n = ++_coachReportSeq;
+    var form = document.createElement('form');
+    form.className = 'coach-report-form';
+    form.noValidate = true;
+
+    var fs = document.createElement('fieldset');
+    var legend = document.createElement('legend');
+    legend.textContent = 'What\u2019s wrong with this reply?';
+    fs.appendChild(legend);
+    COACH_REPORT_REASONS.forEach(function (pair, i) {
+        var id = 'coach-report-' + n + '-' + pair[0];
+        var label = document.createElement('label');
+        label.className = 'coach-report-reason';
+        label.htmlFor = id;
+        var input = document.createElement('input');
+        input.type = 'radio';
+        input.name = 'coach-report-reason-' + n;
+        input.value = pair[0];
+        input.id = id;
+        if (i === 0) input.required = true;
+        label.appendChild(input);
+        label.appendChild(document.createTextNode(' ' + pair[1]));
+        fs.appendChild(label);
+    });
+    form.appendChild(fs);
+
+    var noteId = 'coach-report-note-' + n;
+    var noteLabel = document.createElement('label');
+    noteLabel.className = 'coach-report-note-label';
+    noteLabel.htmlFor = noteId;
+    noteLabel.textContent = 'Anything else? (optional)';
+    var note = document.createElement('textarea');
+    note.id = noteId;
+    note.className = 'coach-report-note';
+    note.rows = 2;
+    note.maxLength = 500;
+    form.appendChild(noteLabel);
+    form.appendChild(note);
+
+    var status = document.createElement('p');
+    status.className = 'coach-report-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+
+    var actions = document.createElement('div');
+    actions.className = 'coach-report-actions';
+    var send = document.createElement('button');
+    send.type = 'submit';
+    send.className = 'btn-primary coach-report-send';
+    send.textContent = 'Send report';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'coach-report-cancel';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', function () { _toggleCoachReportForm(row, btn, replyId); });
+    actions.appendChild(send);
+    actions.appendChild(cancel);
+    form.appendChild(actions);
+    form.appendChild(status);
+
+    form.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { e.preventDefault(); _toggleCoachReportForm(row, btn, replyId); }
+    });
+    form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var picked = form.querySelector('input[type=radio]:checked');
+        if (!picked) {
+            status.textContent = 'Pick a reason first.';
+            var first = form.querySelector('input[type=radio]');
+            if (first) first.focus();
+            return;
+        }
+        send.disabled = true;
+        cancel.disabled = true;
+        status.textContent = 'Sending\u2026';
+        var res = await api('/api/reports', 'POST', {
+            subject_type: 'coach_reply',
+            subject_ref: String(replyId),
+            category: picked.value,
+            note: note.value.trim()
+        });
+        if (res && (res.status === 201 || res.status === 200)) {
+            form.remove();
+            btn.textContent = 'Reported';
+            btn.disabled = true;
+            btn.setAttribute('aria-expanded', 'false');
+            var done = document.createElement('p');
+            done.className = 'coach-report-done';
+            done.setAttribute('role', 'status');
+            done.setAttribute('aria-live', 'polite');
+            done.textContent = 'Thanks for telling us. We\u2019ll take a look at that reply.';
+            row.appendChild(done);
+            return;
+        }
+        send.disabled = false;
+        cancel.disabled = false;
+        if (res && res.status === 429) {
+            status.textContent = 'That\u2019s a lot of reports in a short time. Please try again later.';
+        } else if (res && res.status === 404) {
+            status.textContent = 'That reply isn\u2019t saved any more, so it can\u2019t be reported.';
+        } else {
+            status.textContent = 'That did not send. Try again in a moment.';
+        }
+    });
+
+    row.appendChild(form);
+    btn.setAttribute('aria-expanded', 'true');
+    var firstRadio = form.querySelector('input[type=radio]');
+    if (firstRadio) firstRadio.focus();
 }
 
 // The blank page, and why it was worth fixing.
@@ -9070,7 +9297,12 @@ async function _sendCoachMessage(message, context) {
     } else if (result.status !== 200) {
         _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
     } else {
-        _appendCoachMsg('coach', result.data.reply);
+        var replyEl = _appendCoachMsg('coach', result.data.reply);
+        // Only a stored reply has an id, and only a stored reply can be
+        // reported: the report keeps a copy of it (NS1).
+        if (result.data.reply_id) _addCoachReportControl(replyEl, result.data.reply_id);
+        if (result.data.break_nudge) _showCoachBreakNudge(result.data.break_nudge);
+        else _maybeCoachLateNightNudge();
         // Only successful, complete turns become memory — keeps the stored
         // history strictly alternating for coherent follow-ups.
         _coachHistory.push({ role: 'user', content: message });

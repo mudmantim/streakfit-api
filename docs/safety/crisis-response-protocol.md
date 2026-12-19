@@ -146,8 +146,9 @@ Stated plainly so nobody reads this document as more than it is:
   Rickie turned off, and one sent after any limit is used up (per-minute,
   daily, teen or app-wide; tester round 2, NB1). The model's instructions
   are still one set, written to be safe for a nine-year-old and acceptable
-  for an adult. There is no teen break reminder and no report button on
-  Rickie's replies yet; both wait for an owner decision.
+  for an adult. Since 2026-12-18 (NS1) teens also get a break reminder
+  after a long chat or late at night, and every reply has a Report control
+  that files into the moderation queue (REVIEW_NOTES.md, section 6).
 - **The pre-check is still pattern matching** (section 7). Tester round 2
   (2026-12-18) moved it to `coach_crisis.py`, which reads through
   punctuation, spacing, spaced-out letters, leetspeak, text-speak and common
