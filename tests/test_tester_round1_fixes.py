@@ -29,8 +29,8 @@ CSS = (ROOT / 'static' / 'style.css').read_text(encoding='utf-8')
 CRISIS_REPLY = (
     "I'm really glad you told me. This is bigger than a raccoon in an exercise "
     "app can help with, and you deserve a real person right now.\n"
-    "If you might hurt yourself, or you're in danger, please call your local "
-    "emergency number now.\n"
+    "If you might hurt yourself, or you're in danger, please call or text 988 "
+    "(Suicide & Crisis Lifeline, US) any time, or your local emergency number now.\n"
     "Please also tell someone you trust today: a family member, a friend, a "
     "teacher or a doctor.")
 

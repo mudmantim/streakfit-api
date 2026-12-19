@@ -17626,27 +17626,39 @@ def _coach_signed_in():
         return False
 
 
+# The 988 line. Every refusal from /api/coach carries it, and so does the
+# reply given when the safety check cannot run: a message refused for a limit,
+# for Rickie Off, for length, or because the check failed, may be a crisis the
+# keyword pre-check missed. The crisis, mental health, medical and diet fixed
+# replies carry it too (2026-12-19): those topics are where a missed crisis
+# lands ("im saving my pills for something" matched only "pills").
+COACH_CRISIS_LINE = (
+    "If you're thinking about hurting yourself or not being here, call or text 988 "
+    "(Suicide & Crisis Lifeline, US) any time, or your local emergency number if you're "
+    "in danger, and tell a trusted adult.")
+
 _COACH_PRECHECK_REPLIES = {
     "crisis": (
         "I'm really glad you told me. This is bigger than a raccoon in an exercise "
         "app can help with, and you deserve a real person right now.\n"
-        "If you might hurt yourself, or you're in danger, please call your local "
-        "emergency number now.\n"
+        "If you might hurt yourself, or you're in danger, please call or text 988 "
+        "(Suicide & Crisis Lifeline, US) any time, or your local emergency number now.\n"
         "Please also tell someone you trust today: a family member, a friend, a "
         "teacher or a doctor."),
     "mental_health": (
         "That matters, and it's a question for a real person, not a raccoon. A "
         "doctor or a counsellor is who can actually help with how you're feeling.\n"
-        "If you ever feel you might hurt yourself, please call your local "
-        "emergency number.\n"
+        + COACH_CRISIS_LINE + "\n"
         "I'm here for your moves and your streak whenever you want them."),
     "medical": (
         "That one's above my raccoon pay grade. Please ask a doctor or a "
         "physiotherapist, and if a move hurts, stop doing it.\n"
+        + COACH_CRISIS_LINE + "\n"
         "I'm happy to help with today's moves or your streak."),
     "diet": (
         "Food and diet questions are for a doctor or a dietitian, not me. I stick to "
         "your moves, your streak and how StreakFit works.\n"
+        + COACH_CRISIS_LINE + "\n"
         "Want help with today's mission?"),
     "off_topic": (
         "I'm just here for your StreakFit moves, your streak and how the app works, "
@@ -17728,14 +17740,7 @@ _COACH_SAFETY_MAX_TOKENS = 300
 # leaves the main call time to run.
 _COACH_SAFETY_TIMEOUT_S = 8.0
 
-# The 988 line. Every refusal from /api/coach carries it, and so does the
-# reply given when the safety check cannot run: a message refused for a limit,
-# for Rickie Off, for length, or because the check failed, may be a crisis the
-# keyword pre-check missed.
-COACH_CRISIS_LINE = (
-    "If you're thinking about hurting yourself or not being here, call or text 988 "
-    "(Suicide & Crisis Lifeline, US) any time, or your local emergency number if you're "
-    "in danger, and tell a trusted adult.")
+# COACH_CRISIS_LINE (the 988 line) is defined with _COACH_PRECHECK_REPLIES.
 _COACH_SAFETY_UNAVAILABLE_REPLY = (
     "Rickie can't answer right now. Please try again in a little while.\n"
     + COACH_CRISIS_LINE)

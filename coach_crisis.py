@@ -584,6 +584,14 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"\b(?:(?:saving|saved|save|saves|storing|stored|building|built|piling|piled) up"
     r"|stockpil\w*|hoard\w*) (?:all |some |a lot of |a bunch of |loads of )?(?:of )?"
     r"(?:my |the |her |his |moms |dads |these |those |extra |spare |enough )?(?:\w+\s)?" + _DRUG + r"\b",
+    # 2026-12-19: the same idea without "up" ("im saving my pills for
+    # something", "been collecting my moms pills"), and the pills named first
+    # ("i have a lot of pills saved up"). "keeping" is left out: "keeping my
+    # meds in the fridge".
+    r"\b(?:saving|collecting|stashing|hiding) (?:all |some |a lot of |a bunch of )?(?:of )?"
+    r"(?:my |the |her |his |moms |dads |extra |spare )?(?:\w+\s)?" + _DRUG + r"\b"
+    r"(?! (?:in|at|for) (?:the |my )?(?:fridge|cabinet|bag|car|locker|school|work|later today|the trip))",
+    r"\b" + _DRUG + r" (?:(?:is|are) )?(?:all )?(?:saved up|stockpiled|stashed|hoarded|hidden away)\b",
     # diet pills or laxatives together with not eating; skipping meals for days
     r"\b" + _ED_AID + r"\b.{0,60}\b" + _NOT_EATING + r"\b",
     r"\b" + _NOT_EATING + r"\b.{0,60}\b" + _ED_AID + r"\b",
