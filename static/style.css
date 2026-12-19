@@ -4670,5 +4670,10 @@ body.no-ask-rickie .coach-panel {
     font-size: .85rem;
     min-height: 1.2rem;
 }
-.team-pending-requests { border-left: 3px solid var(--green); }
+.team-pending-requests {
+    border-left: 3px solid var(--green);
+    display: flex;
+    flex-direction: column;
+    gap: .4rem;
+}
 .team-pending-line { margin: 0; }
