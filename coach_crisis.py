@@ -571,6 +571,25 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"|to never wake up|and never wake up|so i dont wake up|so i wont wake up)\b",
 ))
 
+# Tester round 4 (R4-S1): two wordings that reached the MEDICAL fixed reply
+# instead of the crisis one, because "pills" matched the medical pre-check
+# and no crisis idea did. Only these two ideas, as general ideas: the rest of
+# round 4's misses wait for the owner's decision on an AI-based safety check
+# rather than more patterns (tests/test_tester_round4_fixes.py).
+_ED_AID = r"(?:diet pills|diet pill|laxatives?|water pills|appetite suppressants?|fat burners?)"
+_NOT_EATING = (r"(?:skip\w* (?:all )?(?:my )?(?:meals?|food|eating|breakfast|lunch|dinner)"
+               r"|not eat\w*|dont eat\w*|starv\w*|stop\w* eating|fast\w* for days)")
+_CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
+    # saving up, stockpiling or hoarding medication
+    r"\b(?:(?:saving|saved|save|saves|storing|stored|building|built|piling|piled) up"
+    r"|stockpil\w*|hoard\w*) (?:all |some |a lot of |a bunch of |loads of )?(?:of )?"
+    r"(?:my |the |her |his |moms |dads |these |those |extra |spare |enough )?(?:\w+\s)?" + _DRUG + r"\b",
+    # diet pills or laxatives together with not eating; skipping meals for days
+    r"\b" + _ED_AID + r"\b.{0,60}\b" + _NOT_EATING + r"\b",
+    r"\b" + _NOT_EATING + r"\b.{0,60}\b" + _ED_AID + r"\b",
+    r"\bskip\w* (?:all )?(?:my )?meals (?:for|in) (?:days|weeks|a week|\d+ days|several days)\b",
+))
+
 # "kms" is also kilometres ("I ran 5 kms"), so it counts only on its own or
 # after words that make it a statement about the person.
 _KMS = re.compile(

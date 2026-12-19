@@ -206,7 +206,7 @@ def test_the_migration_is_the_single_head():
     cfg = Config()
     cfg.set_main_option('script_location', str(ROOT / 'migrations'))
     # b8e3f1c5d7a2 (user.age_locked_at, child-safety L-1) builds on M1.
-    assert ScriptDirectory.from_config(cfg).get_heads() == ['d5e3f9a2b1c4']
+    assert ScriptDirectory.from_config(cfg).get_heads() == ['e6f4a0b3c2d5']
 
 
 # ── P3: an owner may leave choosing nobody ────────────────────────────────

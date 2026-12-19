@@ -8931,6 +8931,12 @@ function openCoach(context) {
         _coachPanel.appendChild(inputRow);
         _coachPanel.appendChild(aiNotice);
 
+        // Any use of the panel keeps the break-reminder session going (R4-S2).
+        ['keydown', 'pointerdown'].forEach(function (ev) {
+            _coachPanel.addEventListener(ev, function () { _coachSessionTouch(true); _coachSessionTick(); });
+        });
+        _coachThread.addEventListener('scroll', function () { _coachSessionTouch(true); }, { passive: true });
+
         // Appended to the page itself rather than inserted before Side
         // Quests. The old mount point was an unguarded
         // `querySelector('.side-quests-section').parentNode`, which happened
@@ -8948,6 +8954,8 @@ function openCoach(context) {
     }
 
     _coachPanel.hidden = false;
+    _coachSessionTouch(false);       // opening starts (or continues) a session
+    _startCoachSessionClock();
     _updateRickieMoodBadge();
     _applyRickieExpression();
     _coachPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -8964,30 +8972,100 @@ function openCoach(context) {
 // ── Break reminder (teens by default; owner decision 2026-12-18, NS1) ─────────
 //
 // A gentle nudge in Rickie's voice at the top of the panel. It never blocks:
-// the box stays usable, and "Thanks, Rickie" dismisses it. Two triggers:
-// the server marks a reply "long_session" after about 20 minutes of steady
-// chatting, and the page checks the DEVICE's clock for late night (the
-// server does not know anyone's timezone). /api/me -> coach_break carries the
-// settings, and is null for anyone who gets no reminder (adults, by default).
-// Shown at most once per cooldown (an hour by default), remembered on this
-// device, so it does not nag.
+// the box stays usable, and "Thanks, Rickie" dismisses it. /api/me ->
+// coach_break carries the settings, and is null for anyone who gets no
+// reminder (adults, by default). Two triggers:
+//
+//   * long session (tester round 4, R4-S2): time with the panel IN USE, not
+//     the gaps between messages (a teen has 3 questions a day, so message
+//     gaps almost never added up). A session starts when the panel opens;
+//     any use of it (typing, sending, a tap, a scroll) keeps it alive, and
+//     idle_minutes (10) with no use ends it -- panel closed, tab hidden, or
+//     left open untouched. Once a session that has seen real use is
+//     `minutes` (20) old, the page asks the server.
+//   * late night: the DEVICE's clock (the server knows no timezone), checked
+//     when the panel opens and after each reply.
+//
+// Either way the server decides (POST /api/coach/break-nudge): at most once
+// per cooldown (an hour) per ACCOUNT, whichever device asks (nit 2).
 var COACH_BREAK_LINES = {
     long_session: 'Hey, we\u2019ve been chatting a while! My tail says it\u2019s break time: '
         + 'stretch, grab some water, or go do something fun. I\u2019ll be right here later.',
     late_night: 'It\u2019s pretty late! Rest is part of training too. How about we pick this up '
         + 'tomorrow? I\u2019ll keep your spot warm.'
 };
-var _COACH_BREAK_KEY = 'sf_coach_break_shown_at';
+// The session: {start, lastUse, used, nextAskAt}; null between sessions.
+var _coachSession = null;
+var _coachSessionTimer = null;
+var _coachBreakAsking = false;
+var _coachLateAskedAt = 0;
 
 function _coachBreakPolicy() {
     return (!isGuest && currentUser && currentUser.coach_break) || null;
 }
 
-function _coachBreakCoolingDown(policy) {
-    var mins = (policy && typeof policy.cooldown_minutes === 'number') ? policy.cooldown_minutes : 60;
-    var last = 0;
-    try { last = parseInt(localStorage.getItem(_COACH_BREAK_KEY) || '0', 10) || 0; } catch (e) { /* private mode */ }
-    return last && (Date.now() - last) < mins * 60000;
+function _coachBreakMs(policy, key, fallback) {
+    var v = policy && policy[key];
+    return (typeof v === 'number' ? v : fallback) * 60000;
+}
+
+// Start a session, or carry on the current one if it has not gone idle.
+function _coachSessionTouch(realUse, now) {
+    var policy = _coachBreakPolicy();
+    if (!policy) return;
+    now = now || Date.now();
+    var idle = _coachBreakMs(policy, 'idle_minutes', 10);
+    if (!_coachSession || now - _coachSession.lastUse > idle) {
+        _coachSession = { start: now, lastUse: now, used: false,
+                          nextAskAt: now + _coachBreakMs(policy, 'minutes', 20) };
+    }
+    _coachSession.lastUse = now;
+    if (realUse) _coachSession.used = true;
+}
+
+function _coachPanelInUse() {
+    return !!(_coachPanel && !_coachPanel.hidden && document.visibilityState !== 'hidden');
+}
+
+// Is a long-session ask due now? Pure on its inputs, so it is easy to read.
+function _coachLongSessionDue(policy, session, now) {
+    if (!policy || !policy.minutes || !session || !session.used) return false;
+    if (now - session.lastUse > _coachBreakMs(policy, 'idle_minutes', 10)) return false;
+    return now >= session.nextAskAt;
+}
+
+function _coachSessionTick() {
+    var policy = _coachBreakPolicy();
+    var now = Date.now();
+    if (!policy || !_coachPanelInUse()) return;
+    if (!_coachLongSessionDue(policy, _coachSession, now)) return;
+    // Whatever the server answers, the next ask is another `minutes` away.
+    _coachSession.nextAskAt = now + _coachBreakMs(policy, 'minutes', 20);
+    _askCoachBreakNudge('long_session');
+}
+
+function _startCoachSessionClock() {
+    if (_coachSessionTimer || !_coachBreakPolicy()) return;
+    _coachSessionTimer = setInterval(function () {
+        if (!_coachPanel || _coachPanel.hidden) {
+            clearInterval(_coachSessionTimer);
+            _coachSessionTimer = null;
+            return;
+        }
+        _coachSessionTick();
+    }, 30000);
+}
+
+async function _askCoachBreakNudge(kind) {
+    if (_coachBreakAsking || !_coachBreakPolicy() || !_coachPanel) return;
+    if (_coachPanel.querySelector('.coach-break-nudge')) return;   // one at a time
+    _coachBreakAsking = true;
+    try {
+        var r = await api('/api/coach/break-nudge', 'POST', { kind: kind });
+        if (r && r.status === 200 && r.data && r.data.show) _showCoachBreakNudge(kind);
+    } finally {
+        _coachBreakAsking = false;
+    }
 }
 
 function _coachIsLateNight(policy, now) {
@@ -8999,15 +9077,20 @@ function _coachIsLateNight(policy, now) {
 
 function _maybeCoachLateNightNudge() {
     var policy = _coachBreakPolicy();
-    if (policy && _coachIsLateNight(policy)) _showCoachBreakNudge('late_night');
+    if (!policy || !_coachIsLateNight(policy)) return;
+    // Ask the server at most once per cooldown from this page; it keeps the
+    // real limit, per account.
+    var now = Date.now();
+    if (_coachLateAskedAt && now - _coachLateAskedAt < _coachBreakMs(policy, 'cooldown_minutes', 60)) return;
+    _coachLateAskedAt = now;
+    _askCoachBreakNudge('late_night');
 }
 
+// Shown only after the server said yes (_askCoachBreakNudge).
 function _showCoachBreakNudge(kind) {
     var policy = _coachBreakPolicy();
     if (!policy || !_coachPanel || !COACH_BREAK_LINES[kind]) return;
     if (_coachPanel.querySelector('.coach-break-nudge')) return;   // one at a time
-    if (_coachBreakCoolingDown(policy)) return;
-    try { localStorage.setItem(_COACH_BREAK_KEY, String(Date.now())); } catch (e) { /* private mode */ }
 
     var box = document.createElement('div');
     box.className = 'coach-break-nudge';
@@ -9027,7 +9110,9 @@ function _showCoachBreakNudge(kind) {
     dismiss.type = 'button';
     dismiss.className = 'coach-break-dismiss';
     dismiss.textContent = 'Thanks, Rickie';
-    dismiss.setAttribute('aria-label', 'Dismiss the break reminder');
+    // The accessible name starts with the visible words, so "click Thanks,
+    // Rickie" works for voice control (tester round 4, nit 1; WCAG 2.5.3).
+    dismiss.setAttribute('aria-label', 'Thanks, Rickie: dismiss the break reminder');
     dismiss.addEventListener('click', function () {
         box.remove();
         if (_coachInput && !_coachInput.disabled) _coachInput.focus();
@@ -9054,7 +9139,11 @@ var COACH_REPORT_REASONS = [
 ];
 var _coachReportSeq = 0;
 
-function _addCoachReportControl(msgEl, replyId) {
+// `question` is what the person asked. Used only for a FIXED reply (its id
+// starts "fixed-"; tester round 4, nit 3): nothing about those is stored, so
+// the form offers to send the question with the report: ticked, said
+// plainly, and easy to untick.
+function _addCoachReportControl(msgEl, replyId, question) {
     var row = document.createElement('div');
     row.className = 'coach-report-row';
     var btn = document.createElement('button');
@@ -9063,12 +9152,12 @@ function _addCoachReportControl(msgEl, replyId) {
     btn.textContent = 'Report';
     btn.setAttribute('aria-label', 'Report this reply from Rickie');
     btn.setAttribute('aria-expanded', 'false');
-    btn.addEventListener('click', function () { _toggleCoachReportForm(row, btn, replyId); });
+    btn.addEventListener('click', function () { _toggleCoachReportForm(row, btn, replyId, question); });
     row.appendChild(btn);
     msgEl.appendChild(row);
 }
 
-function _toggleCoachReportForm(row, btn, replyId) {
+function _toggleCoachReportForm(row, btn, replyId, question) {
     var open = row.querySelector('.coach-report-form');
     if (open) {
         open.remove();
@@ -9115,6 +9204,22 @@ function _toggleCoachReportForm(row, btn, replyId) {
     form.appendChild(noteLabel);
     form.appendChild(note);
 
+    var include = null;
+    var isFixed = String(replyId).indexOf('fixed-') === 0;
+    if (isFixed && question) {
+        var incId = 'coach-report-question-' + n;
+        var incLabel = document.createElement('label');
+        incLabel.className = 'coach-report-include';
+        incLabel.htmlFor = incId;
+        include = document.createElement('input');
+        include.type = 'checkbox';
+        include.id = incId;
+        include.checked = true;
+        incLabel.appendChild(include);
+        incLabel.appendChild(document.createTextNode(' Include my question with the report'));
+        form.appendChild(incLabel);
+    }
+
     var status = document.createElement('p');
     status.className = 'coach-report-status';
     status.setAttribute('role', 'status');
@@ -9130,14 +9235,14 @@ function _toggleCoachReportForm(row, btn, replyId) {
     cancel.type = 'button';
     cancel.className = 'coach-report-cancel';
     cancel.textContent = 'Cancel';
-    cancel.addEventListener('click', function () { _toggleCoachReportForm(row, btn, replyId); });
+    cancel.addEventListener('click', function () { _toggleCoachReportForm(row, btn, replyId, question); });
     actions.appendChild(send);
     actions.appendChild(cancel);
     form.appendChild(actions);
     form.appendChild(status);
 
     form.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') { e.preventDefault(); _toggleCoachReportForm(row, btn, replyId); }
+        if (e.key === 'Escape') { e.preventDefault(); _toggleCoachReportForm(row, btn, replyId, question); }
     });
     form.addEventListener('submit', async function (e) {
         e.preventDefault();
@@ -9151,12 +9256,14 @@ function _toggleCoachReportForm(row, btn, replyId) {
         send.disabled = true;
         cancel.disabled = true;
         status.textContent = 'Sending\u2026';
-        var res = await api('/api/reports', 'POST', {
+        var body = {
             subject_type: 'coach_reply',
             subject_ref: String(replyId),
             category: picked.value,
             note: note.value.trim()
-        });
+        };
+        if (include && include.checked) body.question = question;
+        var res = await api('/api/reports', 'POST', body);
         if (res && (res.status === 201 || res.status === 200)) {
             form.remove();
             btn.textContent = 'Reported';
@@ -9300,9 +9407,10 @@ async function _sendCoachMessage(message, context) {
         var replyEl = _appendCoachMsg('coach', result.data.reply);
         // Only a stored reply has an id, and only a stored reply can be
         // reported: the report keeps a copy of it (NS1).
-        if (result.data.reply_id) _addCoachReportControl(replyEl, result.data.reply_id);
-        if (result.data.break_nudge) _showCoachBreakNudge(result.data.break_nudge);
-        else _maybeCoachLateNightNudge();
+        if (result.data.reply_id) _addCoachReportControl(replyEl, result.data.reply_id, message);
+        _coachSessionTouch(true);
+        _coachSessionTick();
+        _maybeCoachLateNightNudge();
         // Only successful, complete turns become memory — keeps the stored
         // history strictly alternating for coherent follow-ups.
         _coachHistory.push({ role: 'user', content: message });

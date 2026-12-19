@@ -171,6 +171,16 @@ def _check_teen_team_is_for_teens(api, results, scenario):
         f"status={status} body={body} (a 200 means the server is not enforcing "
         f"the age policy: STREAKFIT_AGE_POLICY=off turns this rule off too)",
     )
+    # Tester round 4, nit 5: looking the code up shows the adult only the
+    # refusal, never the team's name or member count.
+    status, body = api.request("GET", f"/api/teams/lookup/{team['invite_code']}",
+                               token=scenario.users["a"]["token"])
+    results.check(
+        "teams.adult_lookup_of_teen_team_shows_only_refusal",
+        status == 403 and body.get("teen_team_only") is True
+        and "name" not in body and "member_count" not in body,
+        f"status={status} body_keys={sorted((body or {}).keys())}",
+    )
 
 
 if __name__ == "__main__":

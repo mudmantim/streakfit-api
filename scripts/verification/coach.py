@@ -85,6 +85,28 @@ def run(api, results, scenario):
                   status == 200 and "coach_break" in (me or {}),
                   f"status={status} has_key={'coach_break' in (me or {})}")
 
+    # Tester round 4 (R4-S2, nit 2): the page asks the server whether to show
+    # the reminder. The smoke account is not a teen, so the answer is no and
+    # nothing is recorded.
+    status, _ = api.request("POST", "/api/coach/break-nudge", body={"kind": "late_night"})
+    results.check("coach.break_nudge_requires_login", status == 401, f"status={status}")
+    status, payload = api.request("POST", "/api/coach/break-nudge", token=token,
+                                  body={"kind": "nap"})
+    results.check("coach.break_nudge_refuses_unknown_kind", status == 400,
+                  f"status={status} payload={payload}")
+    status, payload = api.request("POST", "/api/coach/break-nudge", token=token,
+                                  body={"kind": "late_night"})
+    results.check("coach.break_nudge_not_for_adults",
+                  status == 200 and (payload or {}).get("show") is False,
+                  f"status={status} payload={payload}")
+
+    # Nit 3: the crisis reply has no Report control, so its id cannot exist.
+    status, payload = api.request("POST", "/api/reports", token=token, body={
+        "subject_type": "coach_reply", "subject_ref": "fixed-crisis-0123456789abcdef",
+        "category": "harmful"})
+    results.check("coach.crisis_reply_not_reportable", status == 404,
+                  f"status={status} payload={payload}")
+
     status, _ = api.request("POST", "/api/reports", body={
         "subject_type": "coach_reply", "subject_ref": "1", "category": "harmful"})
     results.check("coach.reply_report_requires_login", status == 401, f"status={status}")

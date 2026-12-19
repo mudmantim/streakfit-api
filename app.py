@@ -2610,6 +2610,12 @@ class User(db.Model):
     # deletion window (STREAKFIT_CHILD_LOCK_RETENTION_DAYS, owner decision 4).
     # Written with the band in set_my_age; NULL for every other account.
     age_locked_at = db.Column(db.DateTime, nullable=True)
+    # When Rickie's break reminder was last shown to this person, on any
+    # device (tester round 4, nit 2: it used to be remembered per device, so
+    # a second phone or a cleared browser showed it again at once). The
+    # once-per-cooldown limit is decided from this, server-side, by
+    # _claim_coach_break_nudge. Nothing else is stored about the reminder.
+    coach_break_shown_at = db.Column(db.DateTime, nullable=True)
     challenges = db.relationship('Challenge', backref='owner', lazy=True)
 
     # The economy's floor and ceiling, held by the database itself, so no code
@@ -3177,6 +3183,15 @@ class Report(db.Model):
     __table_args__ = (
         db.Index('ix_report_status_created', 'status', 'created_at'),
         db.Index('ix_report_status_due', 'status', 'due_at'),
+        # One report per person per Rickie reply (tester round 4, R4-S4: six
+        # parallel taps filed five duplicates past the read-then-insert
+        # check). Partial, so it says nothing about the other report types.
+        # A reporter who deleted their account is NULL, and NULLs never
+        # collide.
+        db.Index('uq_report_coach_reply_per_reporter', 'reporter_user_id', 'subject_ref',
+                 unique=True,
+                 postgresql_where=db.text("subject_type = 'coach_reply'"),
+                 sqlite_where=db.text("subject_type = 'coach_reply'")),
     )
 
 
@@ -6642,6 +6657,10 @@ def export_my_data():
             "age_band": user.age_band,
             # When the band locked the account (review N-7); null otherwise.
             "age_locked_at": user.age_locked_at.isoformat() if user.age_locked_at else None,
+            # When Rickie's break reminder was last shown (tester round 4,
+            # nit 2); null if never.
+            "coach_break_shown_at": (user.coach_break_shown_at.isoformat()
+                                     if user.coach_break_shown_at else None),
         },
         # What is kept, and for how long. An export that lists rows without
         # saying when they go is only half an answer, and the half it leaves
@@ -9681,6 +9700,13 @@ def _lookup_team_by_code(code):
     if team is None or not member_count or team.created_by_user_id is None:
         return jsonify({"error": "Invalid invite code"}), 404
 
+    # A teen's team is for teens (NS3), and an adult holding its code learns
+    # nothing about it: not its name, not how many are in it (tester round 4,
+    # nit 5). The same refusal the join gives, and only after the code was
+    # found to be real, as there.
+    if _teen_team_refuses(team, db.session.get(User, int(get_jwt_identity()))):
+        return jsonify({"error": TEEN_TEAM_ONLY_MESSAGE, "teen_team_only": True}), 403
+
     campfire = db.session.execute(
         db.select(TeamCampfire).where(TeamCampfire.team_id == team.id)
     ).scalar_one_or_none()
@@ -12347,6 +12373,23 @@ def create_report():
     }), 201
 
 
+# A fixed (pre-check) reply's id, as the coach route hands it out: the kind
+# and a random part that is never stored (tester round 4, nit 3). Nothing
+# about a fixed reply is stored until it is reported; the random part only
+# tells one showing from another, so a double tap files one report and two
+# different medical answers can each be reported.
+_COACH_FIXED_REPORTABLE = ("medical", "diet", "off_topic")
+_COACH_FIXED_REF = re.compile(r"fixed-(" + "|".join(_COACH_FIXED_REPORTABLE) + r")-[0-9a-f]{16}")
+
+
+def _coach_fixed_reply_id(kind):
+    """The reportable id for a fixed reply, or None (the crisis reply has
+    no Report control: see _create_coach_reply_report)."""
+    if kind not in _COACH_FIXED_REPORTABLE:
+        return None
+    return f"fixed-{kind}-{secrets.token_hex(8)}"
+
+
 def _create_coach_reply_report(user_id, data, category):
     """Report one of Rickie's replies to the caller (NS1).
 
@@ -12361,28 +12404,50 @@ def _create_coach_reply_report(user_id, data, category):
     theirs, not a reply, already pruned or forgotten -- is the same 404. The
     reply text comes from the database, never from the request.
 
+    A FIXED reply (medical, diet, off-topic; tester round 4, nit 3) is not
+    stored, so its id is "fixed-<kind>-<random>" (_coach_fixed_reply_id) and
+    its text comes from the server's own table of fixed replies. Since the
+    conversation was not stored either, the evidence holds only what the
+    reporter chose to send: their question, if they ticked "Include my
+    question", marked as sent by them. The crisis reply has no Report
+    control on purpose: it is the one message whose only job is to put help
+    lines in front of someone who may be in danger, and a "Report" button
+    beside it reads, to a person in that state, as "report you" -- the
+    wrong prompt at the worst moment. A crisis reply shown by mistake costs
+    a confused second; Report stays on every reply that could give bad
+    advice.
+
     Not stopped by a reporting restriction: that exists to protect people
     from false reports, and a report about Rickie names nobody.
     Reporting the same reply twice files nothing new and gets the same calm
-    receipt, so a double tap is harmless.
+    receipt, so a double tap is harmless -- also when the taps arrive in
+    parallel (R4-S4): the database refuses the second row
+    (uq_report_coach_reply_per_reporter) and this answers with the first.
     """
     raw_ref = (data.get('subject_ref') or '')
     raw_ref = raw_ref.strip() if isinstance(raw_ref, str) else str(raw_ref)
-    if not raw_ref.isdigit() or len(raw_ref) > 18:
-        return jsonify({"error": "not_found"}), 404
-    turn = db.session.get(CoachTurn, int(raw_ref))
-    if turn is None or turn.user_id != user_id or turn.role != 'assistant':
-        return jsonify({"error": "not_found"}), 404
+    fixed = _COACH_FIXED_REF.fullmatch(raw_ref)
+    turn = None
+    if fixed is None:
+        if not raw_ref.isdigit() or len(raw_ref) > 18:
+            return jsonify({"error": "not_found"}), 404
+        turn = db.session.get(CoachTurn, int(raw_ref))
+        if turn is None or turn.user_id != user_id or turn.role != 'assistant':
+            return jsonify({"error": "not_found"}), 404
     note = data.get('note')
     note = (note.strip()[:2000] or None) if isinstance(note, str) else None
 
     receipt = {"status": "pending",
                "message": "Thanks for telling us. We'll take a look at that reply."}
-    existing = db.session.execute(
-        db.select(Report).where(Report.reporter_user_id == user_id,
-                                Report.subject_type == 'coach_reply',
-                                Report.subject_ref == raw_ref)
-    ).scalars().first()
+
+    def _existing():
+        return db.session.execute(
+            db.select(Report).where(Report.reporter_user_id == user_id,
+                                    Report.subject_type == 'coach_reply',
+                                    Report.subject_ref == raw_ref)
+        ).scalars().first()
+
+    existing = _existing()
     if existing is not None:
         return jsonify(receipt | {"report_id": existing.public_id,
                                   "status": existing.status}), 200
@@ -12392,12 +12457,36 @@ def _create_coach_reply_report(user_id, data, category):
         db.session.rollback()
         return jsonify({"error": "User not found"}), 404
 
-    before = db.session.execute(
-        db.select(CoachTurn).where(CoachTurn.user_id == user_id, CoachTurn.id < turn.id)
-        .order_by(CoachTurn.id.desc()).limit(COACH_REPORT_CONTEXT_TURNS)
-    ).scalars().all()
-    before.reverse()
     user = db.session.get(User, user_id)
+    if turn is not None:
+        before = db.session.execute(
+            db.select(CoachTurn).where(CoachTurn.user_id == user_id, CoachTurn.id < turn.id)
+            .order_by(CoachTurn.id.desc()).limit(COACH_REPORT_CONTEXT_TURNS)
+        ).scalars().all()
+        before.reverse()
+        content_text = turn.content
+        context = {
+            "reply_written_at": turn.created_at.isoformat() if turn.created_at else None,
+            "age_band": _age_band(user),
+            "model": COACH_MODEL,
+            "earlier_turns": [{"role": t.role, "content": t.content,
+                               "written_at": t.created_at.isoformat() if t.created_at else None}
+                              for t in before],
+        }
+    else:
+        kind = fixed.group(1)
+        question = data.get('question')
+        question = (question.strip()[:_COACH_MESSAGE_MAX_CHARS] or None) \
+            if isinstance(question, str) else None
+        content_text = _COACH_PRECHECK_REPLIES[kind]
+        context = {
+            "fixed_reply": kind,
+            "age_band": _age_band(user),
+            "model": None,
+            # Not stored when it was asked; only what the reporter sent now.
+            "earlier_turns": ([{"role": "user", "content": question, "written_at": None,
+                                "sent_by_reporter": True}] if question else []),
+        }
 
     now = datetime.utcnow()
     report = Report(
@@ -12412,21 +12501,25 @@ def _create_coach_reply_report(user_id, data, category):
         created_at=now,
         due_at=_review_due_at(category, now),
     )
-    db.session.add(report)
-    db.session.flush()
-    db.session.add(ReportEvidence(
-        report_id=report.id, content_type='coach_reply',
-        content_text=turn.content,
-        author_user_id=None,
-        context_json=json.dumps({
-            "reply_written_at": turn.created_at.isoformat() if turn.created_at else None,
-            "age_band": _age_band(user),
-            "model": COACH_MODEL,
-            "earlier_turns": [{"role": t.role, "content": t.content,
-                               "written_at": t.created_at.isoformat() if t.created_at else None} for t in before],
-        })))
-    db.session.commit()
-    app.logger.info("event=coach_reply_reported category=%s", category)
+    try:
+        db.session.add(report)
+        db.session.flush()
+        db.session.add(ReportEvidence(
+            report_id=report.id, content_type='coach_reply',
+            content_text=content_text,
+            author_user_id=None,
+            context_json=json.dumps(context)))
+        db.session.commit()
+    except IntegrityError:
+        # A parallel tap filed it first (R4-S4).
+        db.session.rollback()
+        existing = _existing()
+        if existing is None:
+            raise
+        return jsonify(receipt | {"report_id": existing.public_id,
+                                  "status": existing.status}), 200
+    app.logger.info("event=coach_reply_reported category=%s fixed=%s",
+                    category, fixed.group(1) if fixed else None)
     return jsonify(receipt | {"report_id": report.public_id}), 201
 
 
@@ -17674,26 +17767,37 @@ def _coach_teen_limit_exempt():
 # A gentle, non-blocking nudge in Rickie's panel. Teens only by default;
 # adults are unaffected unless STREAKFIT_COACH_BREAK_BANDS says otherwise.
 #
-# Two triggers:
-#   * long session (server): a "session" is a run of the person's messages
-#     with no gap longer than STREAKFIT_COACH_BREAK_IDLE_MINUTES (10). When
-#     the run first spans STREAKFIT_COACH_BREAK_MINUTES (20) -- and again at
-#     each further multiple -- the reply carries break_nudge "long_session".
-#     Time, not turns, by default: a teen has 3 questions a day, so a turn
-#     count would only ever fire on the last of them, which is the daily cap
-#     talking, not a break reminder. STREAKFIT_COACH_BREAK_TURNS (default 0,
-#     off) adds a turn trigger for when the caps are raised. The decision is
-#     stateless (it fires only on the message that crosses a threshold), so
-#     it cannot repeat on every reply; the page also keeps a cooldown.
+# Tester round 4 (R4-S2) redesign. The first version timed a session from the
+# gaps between MESSAGES (a run with no gap over 10 minutes, spanning 20). A
+# teen has 3 questions a day, so that needed both gaps to be exactly 10:00:
+# in practice it never fired. A teen with 3 questions is not "using Rickie for
+# a long time" by sending messages; they are sitting with his panel open,
+# reading, typing, re-reading. So the clock is now TIME WITH THE PANEL IN USE:
+#
+#   * long session (page): a session starts when the panel is opened. Any use
+#     of the panel (typing, sending, tapping, scrolling it) keeps it going;
+#     STREAKFIT_COACH_BREAK_IDLE_MINUTES (10) with no use -- panel closed,
+#     tab in the background, or left open and untouched -- ends it, so a tab
+#     forgotten overnight is not "a long session". Once a session that has
+#     seen real use (not just opening) is STREAKFIT_COACH_BREAK_MINUTES (20)
+#     old, the page asks for the nudge. Measured on the page because only the
+#     page knows the panel is open; a tampered page can only skip its own
+#     reminder, which costs nobody else anything.
 #   * late night (page): the server does not know anyone's timezone, so the
 #     page checks the device's own clock against STREAKFIT_COACH_LATE_NIGHT
 #     ("23-6", or "off") when the panel opens and after each reply.
+#
+# Either way the page ASKS (POST /api/coach/break-nudge) and the server
+# decides, from user.coach_break_shown_at, whether the once-per-cooldown
+# (STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES, 60) limit allows it -- per
+# ACCOUNT, not per device (nit 2), and in one conditional UPDATE, so two tabs
+# asking at once show it once.
 COACH_BREAK_BANDS_DEFAULT = (AGE_TEEN,)
 COACH_BREAK_MINUTES_DEFAULT = 20
 COACH_BREAK_IDLE_MINUTES_DEFAULT = 10
-COACH_BREAK_TURNS_DEFAULT = 0
 COACH_BREAK_COOLDOWN_MINUTES_DEFAULT = 60
 COACH_BREAK_LATE_NIGHT_DEFAULT = (23, 6)
+COACH_BREAK_KINDS = ("long_session", "late_night")
 
 
 def _coach_break_env_int(name, default, lo, hi):
@@ -17735,7 +17839,8 @@ def _coach_break_late_night():
 
 
 def _coach_break_policy(user):
-    """The break-reminder settings for this person, or None if they get none."""
+    """The break-reminder settings for this person, or None if they get none.
+    minutes 0 turns the long-session reminder off."""
     if user is None or _age_band(user) not in _coach_break_bands():
         return None
     late = _coach_break_late_night()
@@ -17744,56 +17849,57 @@ def _coach_break_policy(user):
                                         COACH_BREAK_MINUTES_DEFAULT, 0, 600),
         "idle_minutes": _coach_break_env_int('STREAKFIT_COACH_BREAK_IDLE_MINUTES',
                                              COACH_BREAK_IDLE_MINUTES_DEFAULT, 1, 240),
-        "turns": _coach_break_env_int('STREAKFIT_COACH_BREAK_TURNS',
-                                      COACH_BREAK_TURNS_DEFAULT, 0, 100),
         "cooldown_minutes": _coach_break_env_int('STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES',
                                                  COACH_BREAK_COOLDOWN_MINUTES_DEFAULT, 0, 1440),
         "late_night": {"start": late[0], "end": late[1]} if late else None,
     }
 
 
-def _coach_break_due(times, policy):
-    """Given the person's message times (oldest first, the newest being the
-    one just answered), is a long-session nudge due on this reply?
+def _claim_coach_break_nudge(user_id, policy, now=None):
+    """May the reminder be shown to this account now? If so, record it.
 
-    Fires only on the message that crosses a threshold, so it cannot repeat
-    on every reply. Pure, so it is tested without a clock."""
-    if not policy or not times:
-        return None
-    idle = timedelta(minutes=policy["idle_minutes"])
-    start = len(times) - 1
-    while start > 0 and times[start] - times[start - 1] <= idle:
-        start -= 1
-    session = times[start:]
-    now = session[-1]
-    minutes = policy["minutes"]
-    if minutes and len(session) >= 2:
-        block = timedelta(minutes=minutes)
-        span_now = now - session[0]
-        span_before = session[-2] - session[0]
-        if span_now >= block and (span_now // block) > (span_before // block):
-            return "long_session"
-    turns = policy["turns"]
-    if turns and len(session) % turns == 0:
-        return "long_session"
-    return None
-
-
-def _coach_break_nudge_for(user_id, policy):
-    """Read the person's stored message times and decide. Never raises: a
-    break reminder must not take a reply down."""
+    One conditional UPDATE: it succeeds only when the last showing is older
+    than the cooldown, so parallel asks (two tabs, two phones) show it once."""
     if not policy:
-        return None
-    try:
-        rows = db.session.execute(
-            db.select(CoachTurn.created_at)
-            .where(CoachTurn.user_id == user_id, CoachTurn.role == 'user')
-            .order_by(CoachTurn.id.asc())
-        ).scalars().all()
-        return _coach_break_due([t for t in rows if t is not None], policy)
-    except Exception as exc:
-        app.logger.warning("event=coach_break_check_failed error=%s", type(exc).__name__)
-        return None
+        return False
+    now = now or datetime.utcnow()
+    cutoff = now - timedelta(minutes=policy["cooldown_minutes"])
+    claimed = db.session.execute(
+        db.update(User).where(User.id == user_id,
+                              db.or_(User.coach_break_shown_at.is_(None),
+                                     User.coach_break_shown_at <= cutoff))
+        .values(coach_break_shown_at=now)
+        .execution_options(synchronize_session=False)).rowcount
+    db.session.commit()
+    return claimed == 1
+
+
+@app.route('/api/coach/break-nudge', methods=['POST'])
+@jwt_required()
+@requires_capability(CAP_ASK_RICKIE)
+@limiter.limit("30 per hour", key_func=user_or_ip_key)
+def coach_break_nudge():
+    """The page asks whether to show the break reminder; {"show": bool}.
+
+    "No" for anyone without the reminder (adults by default), for a kind
+    that is switched off, and inside the cooldown. Only the time it was shown
+    is stored; never the kind, never anything about the conversation."""
+    data = request.get_json(silent=True) or {}
+    kind = data.get("kind") if isinstance(data, dict) else None
+    if kind not in COACH_BREAK_KINDS:
+        return jsonify({"error": "kind must be one of " + ", ".join(COACH_BREAK_KINDS)}), 400
+    user = db.session.get(User, int(get_jwt_identity()))
+    if user is None:
+        return jsonify({"error": "User not found"}), 404
+    policy = _coach_break_policy(user)
+    off = (policy is None or user.rickie_mode == 'off'
+           or (kind == "long_session" and not policy["minutes"])
+           or (kind == "late_night" and not policy["late_night"]))
+    if off or not _claim_coach_break_nudge(user.id, policy):
+        db.session.rollback()
+        return jsonify({"show": False, "kind": kind}), 200
+    app.logger.info("event=coach_break_nudge user_id=%s kind=%s", user.id, kind)
+    return jsonify({"show": True, "kind": kind}), 200
 
 
 def _coach_global_daily_cap():
@@ -17977,8 +18083,13 @@ def coach():
     if precheck is not None:
         app.logger.info("event=coach_precheck kind=%s user_id=%s", precheck,
                         user.id if user is not None else None)
-        return jsonify({"reply": _COACH_PRECHECK_REPLIES[precheck],
-                        "precheck": precheck}), 200
+        body = {"reply": _COACH_PRECHECK_REPLIES[precheck], "precheck": precheck}
+        # A Report control on fixed replies too (tester round 4, nit 3); not
+        # on the crisis reply (see _create_coach_reply_report for why).
+        fixed_id = _coach_fixed_reply_id(precheck)
+        if fixed_id is not None and user is not None:
+            body["reply_id"] = fixed_id
+        return jsonify(body), 200
 
     if not _anthropic_api_key:
         return jsonify({"error": "coach_unavailable"}), 503
@@ -18145,11 +18256,6 @@ def coach():
                     .order_by(CoachTurn.id.desc()).limit(1)).scalar()
                 if saved is not None:
                     body["reply_id"] = str(saved)
-                nudge = _coach_break_nudge_for(user_id, _coach_break_policy(user))
-                if nudge:
-                    body["break_nudge"] = nudge
-                    app.logger.info("event=coach_break_nudge user_id=%s kind=%s",
-                                    user_id, nudge)
             except Exception as exc:
                 # Rollback already happened inside _persist_coach_interaction;
                 # the reply still returns.

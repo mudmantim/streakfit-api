@@ -39,7 +39,7 @@ from tests.conftest import auth_headers, register_and_login
 PROTECTED = {
     'list_my_appeals', 'create_appeal', 'list_blocks', 'create_block', 'delete_block', 'answer_brain_boost',
     'list_challenge_presets', 'create_challenge', 'get_challenges', 'get_challenge', 'rename_challenge',
-    'delete_challenge', 'check_in', 'coach', 'forget_coach_memory', 'get_daily', 'complete_daily_exercise',
+    'delete_challenge', 'check_in', 'coach', 'coach_break_nudge', 'forget_coach_memory', 'get_daily', 'complete_daily_exercise',
     'set_daily_effort', 'get_me', 'update_me', 'delete_my_account', 'export_my_data', 'get_memory_book',
     'list_my_moderation_decisions', 'list_photo_filters', 'unlock_photo_filter', 'create_report', 'create_team',
     'list_teams', 'get_team', 'get_team_campfire', 'create_team_challenge', 'complete_team_challenge',

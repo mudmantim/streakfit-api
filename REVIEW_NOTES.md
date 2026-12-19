@@ -56,25 +56,36 @@ or any other law.
      "Thanks, Rickie" button to dismiss it. Teens only by default; adults
      get nothing unless `STREAKFIT_COACH_BREAK_BANDS=teen,adult` (`none`
      turns it off). Two triggers:
-     - *Long session (server):* a session is a run of the person's messages
-       with no gap over 10 minutes. The reply to the message that first
-       makes the run span 20 minutes (and each further 20) carries
-       `break_nudge: "long_session"`. Time rather than turns, because a teen
-       has only 3 questions a day, so a turn count would only fire on the
-       last one. That is the cap, not a break. It is stateless: it fires only
-       on the message that crosses a threshold, so it cannot repeat on every
-       reply. The window is the stored turns (the last 10), which is plenty
-       at 3 a day.
+     - *Long session (page; redesigned after tester round 4, R4-S2):* the
+       first version timed a session from the gaps between messages, which
+       with 3 questions a day needed both gaps to be exactly 10:00, so it
+       never fired. It now times **the panel in use**: a session starts when
+       Rickie's panel opens; any use of it (typing, sending, a tap, a
+       scroll) keeps it going; 10 minutes with no use (panel closed, tab
+       hidden, or left untouched) ends it, so a forgotten tab is not a long
+       session. When a session that has seen real use (opening alone does
+       not count) is 20 minutes old, the page asks, and again every further
+       20. Timed on the page because only the page knows the panel is open;
+       a tampered page can only skip its own reminder.
      - *Late night (page):* the server does not know anyone's timezone, so
        the page checks the device's own clock (23:00 to 06:00 by default)
        when the panel opens and after each reply. The time is not sent.
-     The page shows at most one note per hour on a device (localStorage).
+     Either way the page asks `POST /api/coach/break-nudge` (`kind`
+     `long_session` or `late_night`) and shows the note only on
+     `{"show": true}`. The server allows it at most once per cooldown (an
+     hour) **per account** (round 4, nit 2; it used to be per device), from
+     `user.coach_break_shown_at`, in one conditional UPDATE so two tabs
+     asking at once show it once. Only that time is stored (it is in the
+     export); never the kind, never the conversation. Adults, Rickie Off
+     and switched-off kinds always get `show: false`.
      It is `role="status"` with `aria-live="polite"`, has hidden "Break
      reminder from Rickie:" text for screen readers, is a real button for
-     the keyboard, and never disables the input. Settings:
+     the keyboard whose accessible name starts with its visible words
+     ("Thanks, Rickie: dismiss the break reminder"; round 4, nit 1), and
+     never disables the input. Settings:
      `STREAKFIT_COACH_BREAK_MINUTES` (20; 0 = off),
-     `STREAKFIT_COACH_BREAK_IDLE_MINUTES` (10), `STREAKFIT_COACH_BREAK_TURNS`
-     (0 = off), `STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES` (60) and
+     `STREAKFIT_COACH_BREAK_IDLE_MINUTES` (10),
+     `STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES` (60) and
      `STREAKFIT_COACH_LATE_NIGHT` ("23-6", or "off"). `/api/me` sends them
      as `coach_break` (null for anyone without the reminder).
      SB 243's "every three hours" is far longer than 20 minutes, so the
@@ -90,7 +101,19 @@ or any other law.
      before it, copied from the database, never from the request. Only the
      person's own stored reply can be reported; anything else is the same
      404. Reporting the same reply twice files nothing new. A reporting
-     restriction does not block it (it names nobody). "Harmful" is due in
+     restriction does not block it (it names nobody). Parallel taps file one
+     report too (round 4, R4-S4): a partial unique index on (reporter,
+     reply) for `coach_reply` reports (migration e6f4a0b3c2d5, which stops
+     rather than deletes if duplicates already exist), and the losing request
+     gets the first report's receipt. Fixed replies (medical, diet,
+     off-topic) have a Report link too (round 4, nit 3): they are not
+     stored, so their id is `fixed-<kind>-<random>`, the evidence is the
+     server's own fixed text, and the person's question is included only if
+     they leave "Include my question with the report" ticked. The **crisis
+     reply has no Report link, on purpose**: its only job is to put help
+     lines in front of someone who may be in danger, and a "Report" button
+     beside it can read as "report you" at the worst moment; a crisis reply
+     shown by mistake costs a confused second. "Harmful" is due in
      24 hours like `child_safety`; the rest in 72. It appears in the
      operator queue at `/admin` marked "Rickie reply", where the detail
      shows the reply and the turns before it and offers only Dismiss and
@@ -102,6 +125,7 @@ or any other law.
      **For Tim:** as with every report, a pending one the person filed makes
      their own account deletion wait until it is decided. That is the
      existing rule; you may want it not to apply to reports about Rickie.
+   **Crisis wording (tester round 4, R4-S1):** a fresh set of 40 phrasings caught 19 (now 21): the patterns fit the sets they were written from. Only the two that got the *medical* reply ("saving up my pills", "diet pills and skip meals") were fixed; the rest are deliberately not keyword-chased. **For Tim:** whether to add an AI-based safety check instead.
    **Teen teams** are decided (NS3, item 9 below). **Not built:** the real model's crisis handling has not been evaluated;
    every test so far used a stub. Under 13 stays in Kids mode, which has no
    Rickie.
@@ -128,7 +152,9 @@ or any other law.
      anyone not known to be a teen, who uses the code is refused before any
      request is made: "This team is for teens. For a family team, ask a
      parent to create one and invite you." (403, `teen_team_only: true`). A
-     wrong code still gets only "Invalid invite code".
+     wrong code still gets only "Invalid invite code". Looking the code up
+     (`GET /api/teams/lookup/<code>`) gives an adult the same refusal, with
+     no team name or member count (tester round 4, nit 5).
    - An adult's request made before the rule cannot be approved: approving
      closes it with "This team is for teens, so only teens can join it."
      (409). It is not recorded as a decline. Declining still works.

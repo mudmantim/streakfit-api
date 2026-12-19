@@ -1114,10 +1114,13 @@
       var ctx = ev.context || {};
       var earlier = (ctx.earlier_turns || []).map(function (t) {
         return '<li><strong>' + (t.role === 'assistant' ? 'Rickie' : 'Person') + ':</strong> '
-          + esc(t.content) + '</li>';
+          + esc(t.content)
+          + (t.sent_by_reporter ? ' <em>(sent with the report; not stored when asked)</em>' : '')
+          + '</li>';
       }).join('');
       evidence = '<div class="mod-evidence"><div><strong>Reported Rickie reply</strong>'
-        + (ctx.age_band ? ' (age group: ' + esc(ctx.age_band) + ')' : '') + '</div>'
+        + (ctx.age_band ? ' (age group: ' + esc(ctx.age_band) + ')' : '')
+        + (ctx.fixed_reply ? ' (fixed ' + esc(ctx.fixed_reply) + ' reply, not the AI)' : '') + '</div>'
         + '<p class="coach-reported-reply">' + esc(ev.content_text || '(purged)') + '</p>'
         + (earlier ? '<div>Before it:</div><ul class="mod-history">' + earlier + '</ul>' : '')
         + (r.note ? '<div>Their note: ' + esc(r.note) + '</div>' : '')

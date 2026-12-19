@@ -470,6 +470,7 @@ GATED = {
     "get_team_messages": ("teams", "team_chat"), "post_team_message": ("teams", "team_chat"),
     "upload_team_photo": ("teams", "team_photos"), "get_team_photo": ("teams", "team_photos"),
     "coach": ("ask_rickie",),
+    "coach_break_nudge": ("ask_rickie",),
 }
 
 # Reviewed and deliberately NOT capability-gated, with the reason.

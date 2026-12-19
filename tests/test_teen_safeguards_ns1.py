@@ -14,7 +14,7 @@ The Anthropic client is always faked: no test calls the real API.
 """
 import json
 import pathlib
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from flask_jwt_extended import create_access_token
@@ -63,57 +63,16 @@ def _report(client, tok, ref, category="harmful", note=None):
 
 
 # ── 1. Break reminder: the decision ───────────────────────────────────────────
-
-def _t(minutes):
-    return datetime(2026, 12, 18, 12, 0) + timedelta(minutes=minutes)
-
-
-POLICY = {"minutes": 20, "idle_minutes": 10, "turns": 0, "cooldown_minutes": 60,
-          "late_night": {"start": 23, "end": 6}}
-
-
-def test_no_nudge_for_a_short_session():
-    assert appmod._coach_break_due([_t(0), _t(5), _t(12)], POLICY) is None
-
-
-def test_the_nudge_fires_on_the_message_that_crosses_twenty_minutes():
-    assert appmod._coach_break_due([_t(0), _t(9), _t(18), _t(21)], POLICY) == "long_session"
-
-
-def test_the_nudge_does_not_repeat_on_the_next_reply():
-    assert appmod._coach_break_due([_t(0), _t(9), _t(18), _t(21), _t(25)], POLICY) is None
-
-
-def test_the_nudge_comes_back_after_another_twenty_minutes():
-    times = [_t(m) for m in (0, 9, 18, 21, 30, 39)]
-    assert appmod._coach_break_due(times, POLICY) is None
-    assert appmod._coach_break_due(times + [_t(41)], POLICY) == "long_session"
-
-
-def test_a_long_gap_starts_a_new_session():
-    # 0..18 is one session; the 45-minute gap ends it; 63 is a fresh start.
-    assert appmod._coach_break_due([_t(0), _t(9), _t(18), _t(63)], POLICY) is None
-
-
-def test_a_single_message_never_nudges():
-    assert appmod._coach_break_due([_t(0)], POLICY) is None
-    assert appmod._coach_break_due([], POLICY) is None
-    assert appmod._coach_break_due([_t(0)], None) is None
-
-
-def test_the_optional_turn_trigger():
-    policy = dict(POLICY, minutes=0, turns=3)
-    assert appmod._coach_break_due([_t(0), _t(1)], policy) is None
-    assert appmod._coach_break_due([_t(0), _t(1), _t(2)], policy) == "long_session"
-    assert appmod._coach_break_due([_t(0), _t(1), _t(2), _t(3)], policy) is None
-
+# Tester round 4 (R4-S2) moved the long-session clock to the page (time with
+# the panel in use) and the cooldown to the account: see
+# tests/test_tester_round4_fixes.py for both.
 
 # ── 1. Break reminder: who gets it, and the settings ──────────────────────────
 
 def test_teens_get_the_reminder_and_adults_do_not_by_default(app):
     teen, adult = _user(TEEN, "ns1_t1"), _user(ADULT, "ns1_a1")
     policy = appmod._coach_break_policy(teen)
-    assert policy == {"minutes": 20, "idle_minutes": 10, "turns": 0,
+    assert policy == {"minutes": 20, "idle_minutes": 10,
                       "cooldown_minutes": 60, "late_night": {"start": 23, "end": 6}}
     assert appmod._coach_break_policy(adult) is None
     assert appmod._coach_break_policy(None) is None
@@ -123,11 +82,10 @@ def test_the_settings_come_from_the_environment(app, monkeypatch):
     teen, adult = _user(TEEN, "ns1_t2"), _user(ADULT, "ns1_a2")
     monkeypatch.setenv("STREAKFIT_COACH_BREAK_BANDS", "teen,adult")
     monkeypatch.setenv("STREAKFIT_COACH_BREAK_MINUTES", "30")
-    monkeypatch.setenv("STREAKFIT_COACH_BREAK_TURNS", "4")
     monkeypatch.setenv("STREAKFIT_COACH_LATE_NIGHT", "22-7")
     monkeypatch.setenv("STREAKFIT_COACH_BREAK_COOLDOWN_MINUTES", "15")
     p = appmod._coach_break_policy(adult)
-    assert p["minutes"] == 30 and p["turns"] == 4 and p["cooldown_minutes"] == 15
+    assert p["minutes"] == 30 and p["cooldown_minutes"] == 15
     assert p["late_night"] == {"start": 22, "end": 7}
     monkeypatch.setenv("STREAKFIT_COACH_LATE_NIGHT", "off")
     assert appmod._coach_break_policy(teen)["late_night"] is None
@@ -156,52 +114,14 @@ def test_me_tells_the_page_the_teen_settings(app, client):
 
 # ── 1. Break reminder: through the route ──────────────────────────────────────
 
-def _seed_user_turns(user, minutes_ago):
-    now = datetime.utcnow()
-    for m in minutes_ago:
-        db.session.add(CoachTurn(user_id=user.id, role="user", content="q",
-                                 created_at=now - timedelta(minutes=m)))
-        db.session.add(CoachTurn(user_id=user.id, role="assistant", content="a",
-                                 created_at=now - timedelta(minutes=m)))
-    db.session.commit()
-
-
-def test_a_teen_chatting_for_twenty_minutes_gets_the_nudge(app, client, monkeypatch):
+def test_a_reply_no_longer_decides_the_nudge(app, client, monkeypatch):
+    """R4-S2: message gaps no longer time a session; a reply never carries
+    break_nudge, the page asks /api/coach/break-nudge instead."""
     _install_fake_anthropic(monkeypatch)
     teen = _user(TEEN, "ns1_t4")
-    _seed_user_turns(teen, [21, 13, 4])
-    r = _ask(client, _tok(teen))
-    assert r.status_code == 200
-    assert r.get_json()["break_nudge"] == "long_session"
-    # The next question, a minute later, does not repeat it.
-    r2 = _ask(client, _tok(teen), "and a squat?")
-    assert "break_nudge" not in r2.get_json()
-
-
-def test_an_adult_chatting_as_long_gets_no_nudge(app, client, monkeypatch):
-    _install_fake_anthropic(monkeypatch)
-    adult = _user(ADULT, "ns1_a4")
-    _seed_user_turns(adult, [21, 13, 4])
-    r = _ask(client, _tok(adult))
-    assert r.status_code == 200 and "break_nudge" not in r.get_json()
-
-
-def test_a_short_teen_chat_gets_no_nudge(app, client, monkeypatch):
-    _install_fake_anthropic(monkeypatch)
-    teen = _user(TEEN, "ns1_t5")
     r = _ask(client, _tok(teen))
     assert r.status_code == 200 and "break_nudge" not in r.get_json()
-
-
-def test_a_failing_break_check_never_takes_the_reply_down(app, client, monkeypatch):
-    _install_fake_anthropic(monkeypatch)
-    teen = _user(TEEN, "ns1_t6")
-
-    def boom(*a, **kw):
-        raise RuntimeError("nope")
-    monkeypatch.setattr(appmod, "_coach_break_due", boom)
-    r = _ask(client, _tok(teen))
-    assert r.status_code == 200 and r.get_json()["reply"]
+    assert not hasattr(appmod, "_coach_break_due")
 
 
 # ── 1. Break reminder: the page ───────────────────────────────────────────────
@@ -213,7 +133,7 @@ def test_the_page_has_an_accessible_dismissible_nudge():
     assert "box.setAttribute('aria-live', 'polite')" in js
     assert "'Break reminder from Rickie: '" in js
     assert "dismiss.type = 'button'" in js and "'Thanks, Rickie'" in js
-    assert "_coachBreakCoolingDown(policy)" in js
+    assert "/api/coach/break-nudge" in js
     assert "currentUser.coach_break" in js
     # Late night on the device's own clock; nothing blocks the input.
     assert "getHours()" in js
@@ -394,7 +314,7 @@ def test_the_export_keeps_team_evidence_operator_only(app, client):
 
 def test_the_page_has_a_report_control_on_replies():
     js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
-    assert "_addCoachReportControl(replyEl, result.data.reply_id)" in js
+    assert "_addCoachReportControl(replyEl, result.data.reply_id, message)" in js
     assert "subject_type: 'coach_reply'" in js
     for value, label in (("harmful", "Harmful"), ("unsafe_advice", "Wrong or unsafe advice"),
                          ("inappropriate_content", "Inappropriate"), ("other", "Something else")):
