@@ -5,9 +5,10 @@ username is a login credential, not a name: the September evaluation produced
 "Be a little gentle with yourself right now, qa_coach_eval_1789836556_2", and a
 user who registers with their email address would have had it read back aloud.
 
-The rule proved here: an explicit display_name wins; a username is used only if
-it already looks like something a person answers to; otherwise Rickie gets NO
-name and is told to talk to them without one.
+The rule proved here: only a display_name the person set, when it looks like a
+name. The username is never used, however name-like (tester round 2, NS7:
+"tess_teen" was sent as a name). Otherwise Rickie gets NO name and is told to
+talk to them without one.
 """
 import re
 import pytest
@@ -38,9 +39,15 @@ def test_unsafe_usernames_yield_no_name(app, username):
     assert appmod._safe_display_name(_u(username)) is None
 
 
-@pytest.mark.parametrize("username", ["olivia", "tim", "Sam", "mudmantim", "kid2"])
-def test_ordinary_usernames_are_fine(app, username):
-    assert appmod._safe_display_name(_u(username)) == username
+@pytest.mark.parametrize("username", ["olivia", "tim", "Sam", "mudmantim", "kid2",
+                                      "tess_teen", "tom_teen"])
+def test_a_username_is_never_used_as_a_name(app, username):
+    assert appmod._safe_display_name(_u(username)) is None
+
+
+@pytest.mark.parametrize("display_name", ["olivia@example.com", "user_20260919", "qa_bot_1"])
+def test_a_display_name_that_does_not_look_like_a_name_is_not_sent(app, display_name):
+    assert appmod._safe_display_name(_u("olivia", display_name)) is None
 
 
 def test_display_name_beats_an_unsafe_username(app):
@@ -63,8 +70,8 @@ def test_context_omits_the_name_line_when_there_is_no_safe_name(app):
     assert "do not know their name" in block
 
 
-def test_context_includes_a_safe_name(app):
-    u = _u("olivia")
+def test_context_includes_a_display_name(app):
+    u = _u("olivia_login", display_name="olivia")
     db.session.add(u)
     db.session.commit()
     assert "- Name: olivia" in appmod._build_rickie_context(u)

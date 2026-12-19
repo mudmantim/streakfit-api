@@ -454,22 +454,24 @@ def test_s6_s7_the_export_and_the_page_say_the_same_about_anthropic(client):
     export = client.get('/api/me/data', headers=auth_headers(tok)).get_json()
     shared = export['shared_with']['anthropic']
     assert shared == 'Anthropic (our AI provider) ' + appmod._anthropic_shared_text()
-    # S7: the username fallback is named, on both.
-    assert 'or, if you have not set one, your username when it reads like a name' in shared
+    # S7 / round 2 NS7: no username fallback, and both say so.
+    assert 'the display name you set, if you set one (never your username)' in shared
     appmod.app.config['PRIVACY_PAGE_PUBLISHED'] = True
+    appmod.app.config['PRIVACY_PAGE_SKIP_OWNER_CHECK'] = True     # read the draft (NS4)
     try:
         page = client.get('/privacy').get_data(as_text=True)
     finally:
         appmod.app.config['PRIVACY_PAGE_PUBLISHED'] = False
+        appmod.app.config.pop('PRIVACY_PAGE_SKIP_OWNER_CHECK', None)
     import html as _html
     assert appmod._anthropic_shared_text() in _html.unescape(page)
 
 
 def test_s7_the_wording_matches_what_the_code_sends():
-    """With no display name, a name-like username is what Rickie is given."""
+    """Round 2 (NS7): with no display name, Rickie is given no name at all."""
     u = types.SimpleNamespace(display_name=None, username='Sam')
-    assert appmod._safe_display_name(u) == 'Sam'
-    assert 'your username when it reads like a name' in appmod.ANTHROPIC_SHARED_TEXT
+    assert appmod._safe_display_name(u) is None
+    assert 'never your username' in appmod.ANTHROPIC_SHARED_TEXT
 
 
 # ── N5: the crisis protocol's section 8 was stale ───────────────────────────
@@ -478,5 +480,6 @@ def test_n5_section_8_reflects_the_age_bands_and_the_widened_pre_check():
     doc = (ROOT / 'docs' / 'safety' / 'crisis-response-protocol.md').read_text(encoding='utf-8')
     sec8 = doc[doc.index('## 8.'):doc.index('## 9.')]
     assert 'because the product has no age model yet' not in sec8
-    assert 'Ask Rickie is for adults only' in sec8
-    assert 'tester\n  round 1' in sec8 or 'tester round 1' in sec8.replace('\n  ', ' ')
+    # Round 2 (NS6): teens DO have Ask Rickie since 2026-12-18.
+    assert 'Ask Rickie is for adults only' not in sec8
+    assert 'tester round 1' in sec8.replace('\n  ', ' ')

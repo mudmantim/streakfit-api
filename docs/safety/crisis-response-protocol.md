@@ -121,8 +121,11 @@ model. It adds to the mechanism; it does not replace it:
 
 Stated plainly so nobody reads this document as more than it is:
 
-- **No live-model evaluation has been run.** The suite exists and is offline;
-  running it against the real model costs money and needs owner approval.
+- **No live-model evaluation has been run, so the real model is
+  unevaluated.** The suite exists and is offline; every test and both tester
+  rounds used a stub in place of the model. How the real model answers an
+  indirect or ambiguous disclosure is not known. Running the suite against it
+  costs money and needs owner approval.
 - **No region-specific crisis numbers.** Rickie names *kinds* of people and
   says "emergency services in your country". Shipping specific helpline
   numbers requires knowing the user's country, which the product deliberately
@@ -132,20 +135,28 @@ Stated plainly so nobody reads this document as more than it is:
   reviewed by the operator, but Ask Rickie messages never enter it, and there
   is no on-call function; inventing one that nobody staffs would be worse
   than not having it.
-- **Age bands, not age-appropriate wording.** Since the age question
-  (2026-11/12), accounts carry an age band and Ask Rickie is for adults only:
-  teen and locked under-13 accounts do not have it, and the page does not
-  offer it to them. A crisis message from such an account still gets the
-  same fixed crisis reply from the pre-check rather than a refusal (tester
-  round 1, B1, 2026-12-18); so does a crisis message too long for Ask Rickie.
-  The model's instructions are still one set, written to be safe for a
-  nine-year-old and acceptable for an adult.
-- **The pre-check is still keyword matching** (section 7). Tester round 1
-  (2026-12-18) widened its crisis phrases (for example "kms", "unalive",
-  "I wish I was dead", "nobody would miss me") and matches a normalised copy
-  of the message (full-width letters, letter-for-digit spellings such as
-  "k1ll"). It will still miss phrasings; those go to the instructed model,
-  which remains the mechanism.
+- **Age bands, not age-appropriate wording.** Accounts carry an age band.
+  Adults (18+) and, since the owner decision of 2026-12-18, teens (13-17)
+  have Ask Rickie; teens get fewer questions a day (3, against 5) and a line
+  in Rickie's context saying the person is a teenager. Locked under-13
+  accounts, and accounts whose age question is unanswered, do not have it.
+  A crisis message from an account without Ask Rickie still gets the same
+  fixed crisis reply from the pre-check rather than a refusal (tester round
+  1, B1); so does a crisis message too long for Ask Rickie, one sent with
+  Rickie turned off, and one sent after any limit is used up (per-minute,
+  daily, teen or app-wide; tester round 2, NB1). The model's instructions
+  are still one set, written to be safe for a nine-year-old and acceptable
+  for an adult. There is no teen break reminder and no report button on
+  Rickie's replies yet; both wait for an owner decision.
+- **The pre-check is still pattern matching** (section 7). Tester round 2
+  (2026-12-18) moved it to `coach_crisis.py`, which reads through
+  punctuation, spacing, spaced-out letters, leetspeak, text-speak and common
+  misspellings, and covers methods, passive wishes to be dead, "end it",
+  burden phrases, self-harm, purging and eating-disorder signals, and someone
+  hurting the person; sports wording such as "suicide sprints" is excluded.
+  A message it catches gets the fixed reply and is neither sent to the model
+  nor stored. It will still miss phrasings; those go to the instructed model,
+  which remains the mechanism, and which is unevaluated (above).
 
 ## 9. External requirements, cited not claimed
 

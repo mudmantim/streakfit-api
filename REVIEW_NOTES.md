@@ -44,12 +44,22 @@ or any other law.
      Rickie Off;
    - `STREAKFIT_TEEN_CAPABILITIES=teams,team_chat,team_photos` turns Ask
      Rickie off for teens without a deploy.
-   **Not built yet:** an AI disclosure on the coach panel, a break reminder,
-   and a report button on Rickie's replies (the safeguards the 2026-11-17
-   decision named before teens could have Ask Rickie). Under 13 stays in
-   Kids mode, which has no Rickie.
+   - an AI disclosure on the coach panel, shown to everyone including teens
+     (`coach-ai-notice` under the Ask Rickie box: messages are sent to
+     Anthropic's AI to answer; confirmed by tester round 2);
+   - a crisis message is answered with the crisis reply past every limit
+     (per-minute, daily, teen, app-wide) and with Rickie Off (tester round 2,
+     NB1).
+   **Not built yet:** a break reminder and a report button on Rickie's
+   replies (two of the safeguards the 2026-11-17 decision named before teens
+   could have Ask Rickie). Both wait for the owner's decision (tester round
+   2, NS1), as does whether a teen may create a team and approve adults into
+   it (NS3). The real model's crisis handling has not been evaluated; every
+   test so far used a stub. Under 13 stays in Kids mode, which has no Rickie.
 7. **The privacy page** (`pages/privacy.html`): every `TIM CHECK` comment is
-   a fact the code cannot supply.
+   a fact the code cannot supply. `STREAKFIT_PRIVACY_PAGE_PUBLISHED=1` does
+   not publish it while any `TIM CHECK:` item or the `[EFFECTIVE DATE]`
+   placeholder is left in the file (tester round 2, NS4).
 8. **Invite codes (2026-12-18).** Only the team owner sees, shares or
    rotates the code; codes expire after 7 days; removing a member rotates
    it; in a team with a teen in it (or for a teen joining) a correct code

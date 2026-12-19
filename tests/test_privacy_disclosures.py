@@ -103,13 +103,17 @@ def test_the_delete_screen_discloses_what_stays_and_what_happens_to_teams():
 
 @pytest.fixture()
 def published(app):
-    """STREAKFIT_PRIVACY_PAGE_PUBLISHED=1: the page is published."""
+    """STREAKFIT_PRIVACY_PAGE_PUBLISHED=1, with the owner check skipped so
+    the draft's text can be read (tester round 2, NS4: for real, the page is
+    not served while a TIM CHECK is left; tests/test_tester_round2_fixes.py)."""
     before = app.config['PRIVACY_PAGE_PUBLISHED']
     app.config['PRIVACY_PAGE_PUBLISHED'] = True
+    app.config['PRIVACY_PAGE_SKIP_OWNER_CHECK'] = True
     try:
         yield
     finally:
         app.config['PRIVACY_PAGE_PUBLISHED'] = before
+        app.config.pop('PRIVACY_PAGE_SKIP_OWNER_CHECK', None)
 
 
 @pytest.fixture()

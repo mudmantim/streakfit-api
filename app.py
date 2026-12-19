@@ -3945,13 +3945,12 @@ _PRIVACY_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pages'
 
 # What Ask Rickie sends to Anthropic, in ONE place: the privacy page
 # ($anthropic_shared) and the data export (shared_with.anthropic) both use it,
-# so they cannot disagree again (tester round 1, S6). It names the username
-# fallback _safe_display_name really uses (S7): with no display name set, a
-# username that reads like a name is what Rickie is told to call you.
+# so they cannot disagree again (tester round 1, S6). Tester round 2 (NS7):
+# _safe_display_name no longer falls back to the username, and this says so.
 ANTHROPIC_SHARED_TEXT = (
     "receives your Ask Rickie message, up to {turns} of your earlier messages "
-    "and Rickie's replies, your display name (or, if you have not set one, "
-    "your username when it reads like a name), your streak, mission and level "
+    "and Rickie's replies, the display name you set, if you set one (never your "
+    "username), your streak, mission and level "
     "numbers, your Rickie preference tags (picked from a fixed list, never your "
     "own words), and the day's tip if you asked about it, so it can write "
     "Rickie's reply. Anthropic handles this under its own commercial terms.")
@@ -3995,8 +3994,56 @@ _PRIVACY_LINKS = {
 }
 
 
+# Tester round 2 (NS4): STREAKFIT_PRIVACY_PAGE_PUBLISHED=1 published the page
+# with six TIM CHECK items still open, because the served page strips the
+# comments that hold them. Now the switch only takes effect once the SOURCE
+# has no "TIM CHECK:" marker and no "[EFFECTIVE DATE]" placeholder left. Until
+# then /privacy stays the 404 and no page links to it, exactly as if the
+# switch were off, and an error is logged.
+#
+# Refuse to serve, not refuse to start: the page is one document, and a
+# start-up failure would take the whole app (every user's streak) down
+# because a policy line is not finished. Under gunicorn a worker that exits
+# at boot is respawned in a loop, so /health would time out rather than say
+# why. The 404 keeps the app up and keeps the unfinished draft private.
+_PRIVACY_UNRESOLVED = (
+    ('TIM CHECK:', 'a TIM CHECK item is still open'),
+    ('[EFFECTIVE DATE]', 'the effective date is still the placeholder'),
+)
+_privacy_source_cache: dict[str, Any] = {}
+
+
+def _privacy_page_unresolved():
+    """What in pages/privacy.html still needs the owner, as reasons (empty
+    when nothing does). Re-read only when the file changes."""
+    try:
+        mtime = os.path.getmtime(_PRIVACY_PAGE)
+    except OSError:
+        return ['the page file is missing']
+    if _privacy_source_cache.get('mtime') != mtime:
+        with open(_PRIVACY_PAGE, encoding='utf-8') as fh:
+            src = fh.read()
+        _privacy_source_cache['reasons'] = [
+            '%s (%d)' % (why, src.count(marker))
+            for marker, why in _PRIVACY_UNRESOLVED if marker in src]
+        _privacy_source_cache['mtime'] = mtime
+    return list(_privacy_source_cache['reasons'])
+
+
 def _privacy_page_published():
-    return app.config.get('PRIVACY_PAGE_PUBLISHED') is True
+    if app.config.get('PRIVACY_PAGE_PUBLISHED') is not True:
+        return False
+    # Tests that read the draft text set this; production never does.
+    if app.config.get('PRIVACY_PAGE_SKIP_OWNER_CHECK') is True:
+        return True
+    reasons = _privacy_page_unresolved()
+    if reasons:
+        if _privacy_source_cache.get('logged') != _privacy_source_cache.get('mtime'):
+            _privacy_source_cache['logged'] = _privacy_source_cache.get('mtime')
+            app.logger.error('event=privacy_page_refused STREAKFIT_PRIVACY_PAGE_PUBLISHED=1 '
+                             'but pages/privacy.html is not finished: %s', '; '.join(reasons))
+        return False
+    return True
 
 
 @app.route('/privacy')
@@ -13120,8 +13167,8 @@ def _safe_display_name(user):
     qa_coach_eval_1789836556_2" in the September evaluation, and would have read
     a real email address aloud for anyone who registered with one.
 
-    So: an explicit display name wins; a username is used only if it already
-    looks like something a person would answer to; otherwise Rickie uses no name.
+    So: only a display name the person set, when it looks like a name; never
+    the username (tester round 2, NS7); otherwise Rickie uses no name.
     Addressing somebody by no name at all is warm. Addressing them by their login
     is not.
     """
@@ -13136,12 +13183,13 @@ def _safe_display_name(user):
     # used to arrive as its own forged system line. display_name is
     # collapsed when it is saved; collapsing here as well covers both.
     chosen = " ".join((getattr(user, "display_name", None) or "").split())
-    if chosen:
-        return chosen
-    username = " ".join((getattr(user, "username", None) or "").split())
-    if not username or len(username) > 20 or _UNSAFE_NAME.search(username):
+    # Tester round 2 (NS7): the username is NEVER a fallback. Logins such as
+    # "tess_teen" passed the "reads like a name" test and were sent to
+    # Anthropic as the person's name. Only a display name the person set
+    # themselves, and only when it looks like a name.
+    if not chosen or len(chosen) > 40 or _UNSAFE_NAME.search(chosen):
         return None
-    return username
+    return chosen
 
 
 def _build_rickie_context(user):

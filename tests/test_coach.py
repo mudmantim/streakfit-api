@@ -15,8 +15,9 @@ from conftest import register_and_login, auth_headers
 
 # ── 1. Arithmetic is computed server-side and correct ────────────────────────
 
-def _fake_user(username="Sam", xp_total=0):
-    return types.SimpleNamespace(id=1, username=username, xp_total=xp_total)
+def _fake_user(username="sam_login", xp_total=0, display_name="Sam"):
+    return types.SimpleNamespace(id=1, username=username, xp_total=xp_total,
+                                 display_name=display_name)
 
 
 def _patch_stats(monkeypatch, current, best, total):
