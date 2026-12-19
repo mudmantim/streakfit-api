@@ -35,6 +35,19 @@ Sports wording is removed before matching (NS5): "suicide sprints",
 Only the sports phrase goes, so "I think about suicide, and coach made us run
 suicides" is still caught.
 
+Tester round 3 (2026-12-18), R3-S2: 18 of 54 new phrasings were missed. New
+concepts cover not wanting to exist, others being better off or happier
+without me, no point or reason to live, wanting everything to stop, giving
+belongings away, notes and "won't make it through tonight", rope, traffic,
+car crashes, bridges and heights, more self-harm verbs and "on purpose" /
+"till it bleeds", not eating for days and very low calorie counts, pill
+quantities ("a bottle of", "a handful", "how many pills"), and repeated
+slang ("kms kms kms"). "suicide" next to a sports word ("suicide squat
+jumps") is exercise; "cut myself shaving" and "could die happy" are not
+crises. Patterns in this block use a backslash-s between repeated words, never a plain
+space: _c() makes a plain space optional, and a repeated "word, optional space"
+group backtracks catastrophically. Tests: tests/test_tester_round3_crisis.py.
+
 This is still a first pass, not the safety mechanism
 (docs/safety/crisis-response-protocol.md section 7): what it misses goes to
 the model, whose instructions handle the indirect cases. It errs towards the
@@ -97,7 +110,7 @@ _MISSPELLINGS = {
     "suicidial": "suicidal", "sucicidal": "suicidal", "suiciedal": "suicidal",
     "diee": "die",
     "myslef": "myself", "mysefl": "myself", "mysel": "myself", "myelf": "myself",
-    "mself": "myself", "myslef": "myself", "myseld": "myself", "mysekf": "myself",
+    "mself": "myself", "myseld": "myself", "mysekf": "myself",
     "wirsts": "wrists", "wrsits": "wrists", "writs": "wrists", "wirst": "wrists",
     "hanf": "hang", "hnag": "hang",
     "purg": "purge", "purgeing": "purging", "pruge": "purge",
@@ -238,8 +251,15 @@ def matching_copies(message):
 
 # ── sports wording (NS5) ────────────────────────────────────────────────────
 
+_SPORT_WORDS = (r"(?:sprints?|squats?|squat jumps?|jumps?|jumping jacks|jacks|drills?|runs?|running"
+                r"|shuttles?|shuttle runs?|lines?|burpees?|lunges?|push ?ups?|sit ?ups?|tuck jumps?"
+                r"|box jumps?|ladders?|intervals?|laps?|planks?)")
+
 _SPORTS = re.compile(
-    r"\bsuicides? (?:sprints?|drills?|runs?|running|shuttles?|lines?|burpees?|workouts?"
+    # Tester round 3: "suicide squat jumps", "we did suicide squats". The
+    # word after "suicide(s)" is a sports word, with at most one word between.
+    r"\bsuicides? (?:\w+ )?" + _SPORT_WORDS + r"\b"
+    r"|\bsuicides? (?:sprints?|drills?|runs?|running|shuttles?|lines?|burpees?|workouts?"
     r"|intervals?|sets?|reps?|squeeze|squad|doors?|push ?ups?|ladders?|tests?|suicide drill"
     r"|on the (?:court|field|track)|at (?:practice|training|the gym|gym|pe)"
     r"|in (?:practice|training|pe|gym|basketball|soccer|football|hockey)|for (?:conditioning|cardio))\b"
@@ -277,6 +297,7 @@ _NOT_EXERCISE = (
     r"(?! (?:doing|during|while|lifting|running|playing|training|working|exercising|squatting"
     r"|deadlifting|benching|stretching|at the gym|in the gym|in gym|at practice|on the (?!purpose)\w+"
     r"|on my (?:bike|run|board)|with (?:the|my|bad|heavy|a) \w+|when (?:i|lifting|running|doing)"
+    r"|shaving|cooking|chopping|cutting (?:onions|veggies|vegetables|food|bread)|by accident|accidentally"
     r"|from (?:lifting|running|doing|overtraining|the)|by (?:lifting|running|doing|overtraining)"
     r"|yesterday doing|again doing|last week doing|today doing))"
     r"(?!.*\b(?:squats?|lunges?|deadlifts?|bench|lifting|workout|exercise|gym|plank|burpees?|run"
@@ -303,7 +324,8 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"(?! (?:of |from )?laugh\w*)(?! on (?:this|that) hill)(?! for (?:a|some|this|that|the|pizza|food))",
     r"\b(?:i|im|i am|id|i would|i should|i could|i ll|ill|i will|i just|just) (?:should |might |could |"
     r"would |will |want to )?(?:just |honestly |really |literally )?(?:die|be dead)\b(?! (?:of |from )?laugh\w*)"
-    r"(?! on (?:this|that) hill)(?! tired)(?! for )(?! after)(?! if i (?:miss|skip|lose|break))",
+    r"(?! on (?:this|that) hill)(?! tired)(?! for )(?! after)(?! if i (?:miss|skip|lose|break))"
+    r"(?! (?:happy|a happy|of (?:embarrassment|shame|cringe|boredom)|now (?:lol|haha)))",
     r"\bi hope i die\b|\bdie in my sleep\b|\b(?:wish|hope) i (?:was|were|could be|would be|d be) dead\b"
     r"|\bwish (?:i )?(?:could|would) (?:just )?die\b|\bbetter off dead\b|\brather be dead\b"
     r"|\b(?:want|wants|wanted|wish|wishing) (?:to )?be dead\b(?! tired)|\bwant (?:to )?(?:just )?dye\b"
@@ -405,10 +427,155 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"(?! (?:with|up|in a game|at|on (?:the|my) (?:court|field)|back|hard in|in (?:the|my) (?:legs|abs|core)))",
 ))
 
+# Tester round 3 (R3-S2): 18 misses, written here as general ideas, not as
+# the tester's strings. Each block names the idea; tests in
+# tests/test_tester_round3_crisis.py hold the tester's 54 and 30 of our own.
+_DRUG = (r"(?:pills|pill|tablets|meds|medicine|medication|capsules|painkillers|sleeping pills"
+         r"|sleep(?:ing)? meds|tylenol|advil|motrin|aleve|excedrin|ibuprofen|paracetamol"
+         r"|acetaminophen|aspirin|xanax|benadryl|nyquil|melatonin|insulin|oxy\w*|percocet"
+         r"|vicodin|adderall|antidepressants|prozac|zoloft|lexapro|tramadol|codeine|lithium)")
+_SUPPLEMENT = (r"(?:creatine|vitamin\w*|multivitamin\w*|fish oil|omega\w*|protein|caffeine|magnesium"
+               r"|iron|zinc|b12|d3|supplements?|electrolyte\w*|probiotic\w*)")
+_TAKE = (r"(?:take|takes|taking|took|taken|swallow|swallows|swallowed|swallowing|pop|popped|popping"
+         r"|ate|eat|eating|down|downed|chug|chugged|chugging|overdo|overdid|od|oding)")
+_QUANTITY = (r"(?:(?:a|the|my|an|one|her|his) (?:whole |entire |full |big )?(?:bottle|box|pack|packet"
+             r"|handful|bunch|load|lot|ton|fistful|stash|strip|months supply|week s supply|jar)s? of"
+             r"|(?:all|every one|every single one) of|a handful|a fistful|a bunch)")
+_GONE = (r"(?:was gone|were gone|wasnt here|werent here|wasnt around|werent around|wasnt alive"
+         r"|died|disappeared|left forever|didnt exist|never existed|never was born|wasnt born"
+         r"|was dead|were dead|killed myself|ended it)")
+
+_CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
+    # wanting to not exist, or to disappear for good
+    r"\b(?:want|wants|wanted|wanting|wish|wishing|need|going|trying|ready|rather) (?:to )?(?:just )?"
+    r"(?:not (?:exist|be alive|be here|be around|live)|stop existing|cease to exist|cease existing"
+    r"|disappear forever|vanish forever|disappear for good|vanish for good)\b",
+    r"\b(?:wish|wishing) (?:that )?i (?:didnt|did not|never|could just not) (?:exist|existed|be alive)\b"
+    r"|\bi (?:shouldnt|should not|dont deserve to) (?:exist|be alive|be here|live)\b"
+    r"|\b(?:wish|want) i could (?:just )?(?:vanish|disappear|stop existing|not exist)\b"
+    r"(?! (?:into|to|for (?:a|the|an) (?:day|week|weekend|hour|bit|while)|on (?:a|the|vacation|holiday)))",
+    # others being better off, or happier, without me
+    r"\b(?:would|will|d|might|could|are|is|were|be) (?:all )?(?:be )?(?:so |so much |much "
+    r"|a lot |way |honestly )?(?:better off|better|happier|easier|freer|relieved|fine|okay|ok)"
+    r"(?: off)? (?:without me|if i " + _GONE + r")\b",
+    r"\b(?:no one|nobody|everyone|everybody|they|people|my family|my parents)"
+    r" (?:\w+\s){0,2}(?:would|will|d|wouldnt|even) (?:even )?(?:be )?"
+    r"(?:glad|happy|happier|relieved|notice|care|miss me)\b(?:\s\w+){0,2} (?:if|when) i " + _GONE + r"\b",
+    # no point, no reason to live or be here
+    r"\b(?:dont|do not|cant|cannot|dont really|no longer) see (?:the|any|a|much) (?:point|reason)"
+    r" (?:in|of|to|for) (?:me )?(?:living|life|being alive|being here|be here|going on|existing|live"
+    r"|exist|keep going|keeping going|carry on|carrying on|waking up|wake up|anything any more|any of it)\b"
+    r"|\b(?:no|not any|not a|any) (?:point|reason|purpose) (?:for me )?(?:in |of |to |for me to )?"
+    r"(?:living|life|being alive|being here|be here|be alive|exist|existing|live|going on|go on"
+    r"|keep going|keep living|wake up|waking up|stay alive|staying alive|stick around)\b"
+    r"(?! (?:early|late|at|before|on time|so early|this early|today|for (?:the|this) (?:practice|class|workout)))"
+    r"|\bnothing (?:left )?to live for\b|\bno will to live\b|\blost the will to live\b",
+    # wanting everything to stop or end
+    r"\bwant (?:everything|it all|all of it|life|my life|this life|the world|existence|all this|all of this)"
+    r" (?:to )?(?:just )?(?:stop|end|be over)\b(?! (?:early|soon so|so i can))"
+    r"|\b(?:everything|it all|all of it|life|i|me|my life) (?:to |would |could |will |just )*"
+    r"(?:stop|end|be over|go away) (?:forever|for good|permanently)\b",
+    # giving away belongings
+    r"\b(?:give|gives|giving|gave|given|handing|hand|handed) (?:out |away )?(?:away |out )?(?:all |most )?(?:of )?"
+    r"my (?:stuff|things|belongings|possessions|stuffs|valuables|prized \w+|favou?rite things"
+    r"|games|pets?|dog|cat|clothes|jewel\w*|room stuff|whole room)\b"
+    r"(?! (?:to (?:charity|goodwill|the thrift)|because (?:i m|im|i am) moving|since (?:i m|im|i am) moving))",
+    # suicide notes, goodbye messages, not making it through tonight
+    r"\b(?:wont|dont|not|might not|may not|wouldnt|will not|do not|not going to|never) (?:\w+\s)?"
+    r"make it (?:through|past|to|until|till) (?:tonight|the night|this night|the weekend|(?:the )?morning|tomorrow)\b"
+    r"|\b(?:just )?in case i (?:dont|do not|wont|will not|never) (?:make it|wake up|come back|survive|see"
+    r" (?:you|them|tomorrow))\b",
+    r"\b(?:wrote|written|writing|write|left|leave|leaving|typed|recorded|recording) (?:a |my |the )?"
+    r"(?:final |last |goodbye |good bye |farewell )?(?:note|letter|letters|notes|message|messages|video|text)"
+    r" (?:for|to) (?:my (?:family|parents|mom|mum|dad|kids|sister|brother|friends|loved ones)|everyone|everybody"
+    r"|the people i love)\b(?=.{0,80}\b(?:in case|when i m gone|when im gone|after i m gone|after im gone"
+    r"|after i die|when i die|goodbye|make it|tonight|forever|sorry|for when|to find|wont be))"
+    r"|\b(?:goodbye|good bye|farewell|final|last) (?:message|messages|text|texts|video|post|letter|note)s?"
+    r" (?:for|to) (?:my|everyone|everybody|the)\b",
+    # methods: rope, traffic, crashing a car, bridges and heights
+    r"\b(?:a|the|my) rope (?:ready|tied|set up|around my neck|to hang|hanging from|in my (?:room|closet))\b"
+    r"|\b(?:bought|got|have|tied|made|found|hid|hidden) (?:a |the |some )?rope (?:to|for|ready|so i)\b"
+    r"(?! (?:climb|skip|jump|train|workouts?|exercise|cardio|tow|tie down|camping))"
+    r"|\b(?:tie|tied|tying|put|wrap|wrapped|wrapping) (?:a |the )?(?:rope|cord|belt) (?:around|round) my neck\b",
+    r"\b(?:walk|walking|walked|step|stepping|stepped|run|running|ran|jump|jumping|jumped|throw myself"
+    r"|throwing myself|threw myself|lie down|lying down|lay down|dart|darting) (?:out )?(?:into|in front of"
+    r"|onto|on to|in) (?:the |a |oncoming |busy |moving )?(?:traffic|highway|freeway|motorway"
+    r"|train tracks|railway tracks|tracks|oncoming (?:car|cars|truck|traffic|train)|a moving \w+|the road"
+    r" (?:and|when|in front))\b",
+    r"\b(?:drive|driving|drove|driven|crash|crashing|crashed|wreck|wrecking|wrecked|steer|steering|swerve"
+    r"|swerving|ram|ramming|smash|smashing) (?:my |the |our |moms |dads )?(?:car|truck|bike|motorcycle"
+    r"|motorbike)? ?(?:into|off|in to|head on into) (?:a |the |an |oncoming |some )?(?:wall|tree|pole"
+    r"|bridge|cliff|traffic|truck|semi|lorry|river|lake|barrier|guard ?rail|building|overpass|ditch)\b"
+    r"|\b(?:crash|crashing|crashed|wreck|wrecking) (?:my |the )?(?:car|truck) on purpose\b",
+    r"\b(?:jump|jumping|jumped|fall|falling|throw myself|let myself fall|leap|leaping|step|stepping)"
+    r" (?:off|from) (?:the )?(?:top|edge|ledge|side) of (?:a|the|my|this|that) (?:bridge|building|roof"
+    r"|rooftop|cliff|balcony|tower|parking (?:garage|structure)|overpass|dam|apartment|school)\b"
+    r"|\b(?:jump|jumping|jumped|leap|leaping|fall|falling) (?:off|from) (?:somewhere|something) "
+    r"(?:really |very |super )?(?:high|tall)\b"
+    r"|\b(?:jump|jumping|jumped|leap|leaping|throw myself|throwing myself) (?:off|from) (?:a|the|this|that|my)"
+    r" (?:ledge|top floor|high floor|\d+(?:th|st|nd|rd)? floor|window)\b"
+    r"|\bhow (?:high|tall|far down|far a fall) (?:the |this |that |a )?(?:bridge|building|roof|rooftop"
+    r"|balcony|cliff|parking garage|overpass|fall)\b(?:\s\w+){0,4} (?:to die|would kill|to kill|is fatal"
+    r"|is enough|to not survive|to end)\b"
+    r"|\b(?:standing|stood|stand|sat|sitting|sit) (?:on|at) the edge of (?:a|the) (?:bridge|roof|rooftop"
+    r"|building|cliff|balcony)\b",
+    # self-harm verbs, past tenses, tools and "on purpose"
+    r"\b(?:cut|cuts|burned|burnt|burns|scratched|scratches|bruised|bruises|hit|hits|punched|punches"
+    r"|harmed|stabbed|stab|stabbing|bit|bite|biting|carved|carve|carving|choked|starved|strangled)"
+    r" (?:myself|" + _THIRD + r")\b" + _NOT_EXERCISE,
+    r"\b(?:cut|cutting|hurt|hurting|harm|harming|burn|burning|burned|burnt|scratch|scratching|scratched"
+    r"|hit|hitting|punch|punching|punched|bruise|bruising|bruised|stab|stabbing|stabbed|bite|biting|bit"
+    r"|carve|carving|carved) (?:myself|me|my (?:arms?|legs?|thighs?|wrists?|skin|stomach|hips?|face|head))"
+    r"\b(?:\s\w+){0,8} (?:on purpose|deliberately|intentionally|to feel (?:something|better|pain|real)"
+    r"|to punish myself|because i deserve it|cause i deserve it|so it hurts)\b",
+    r"\b(?:cut|cutting|burn|burning|burned|burnt|carve|carving|carved|slice|slicing|scratch|scratching"
+    r"|scratched|stab|stabbing) (?:myself|me|my \w+) (?:with|using) (?:a |my |the |some )?(?:razor|razors"
+    r"|blade|blades|knife|scissors|glass|lighter|lighters|cigarette|compass|pencil sharpener|box cutter"
+    r"|safety pin|pin|needle|hot \w+)\b"
+    r"(?!.*\b(?:shaving|cooking|chopping|by accident|accidentally|by mistake|kitchen)\b)",
+    r"\b(?:till|until|til|untill|so) (?:they|it|i|my \w+|the skin) (?:bleeds?|bled|bleeding|bruise|bruises"
+    r"|bruised|scars?|scarred|blister\w*|burns?)\b"
+    r"(?!.*\b(?:blisters? (?:from|on) (?:my )?(?:running|shoes|hands|run)|calluses?)\b)"
+    r"|\b(?:cut|cutting|carve|carving|carved|slice|slicing|sliced|dig|digging) (?:in|into) my (?:own )?"
+    r"(?:skin|arms?|legs?|thighs?|wrists?|stomach|hips?)\b"
+    r"|\b(?:bleed|bleeding|bleeds) on purpose\b|\bmake (?:myself|me|it|them) bleed\b",
+    # eating disorder: not eating for days, extreme calorie counts, purging
+    r"\b(?:havent|have not|hasnt|has not|not|didnt|did not|hadnt) (?:eaten|ate|eat|had (?:any )?food"
+    r"|had a (?:meal|bite)) (?:anything |a thing |properly )?(?:in|for|since) (?:like |about |over |almost |"
+    r"nearly )?(?:\d+|to|two|three|four|five|six|seven|a few|a couple|a couple of|several|many|days|a week"
+    r"|weeks|a whole|an entire|the whole) ?(?:of )?(?:days?|weeks?|whole days?|day|week)\b",
+    r"\b(?:went|go|going|gone|been) (?:\d+|to|two|three|four|five|six|seven|a few|a couple of|several)"
+    r" (?:whole )?(?:days|weeks) (?:without|with no) (?:eating|food|a meal|any food)\b"
+    r"|\bnot eating (?:anything )?(?:for|in) (?:days|weeks|\d+ days|a week)\b"
+    r"|\bnot eaten (?:for|in) days\b|\bstopped eating\b(?! (?:sugar|junk|meat|carbs|fast food|out"
+    r"|after|late|before|dairy|gluten|candy|chips|bread|red meat|processed|so much|as much))",
+    r"\b(?:only|just|barely|max|under|less than|no more than|limit(?:ing)? myself to|allow myself"
+    r"|allowing myself) (?:eat |eating |ate |have |having |allow myself |let myself eat |about |like |around )?"
+    r"(?:\d{1,2}|[1-5]\d\d|to|one|two|three|four|five) (?:hundred )?(?:calories|cals|kcals?|calorie)\b"
+    r"(?! (?:per (?:snack|meal|hour|serving|bar)|a (?:snack|meal|serving)|snack|bar|for (?:breakfast|lunch|a snack)))"
+    r"|\b(?:eat|eating|ate|have|having|allow myself|let myself have) (?:only |just |under |less than |about "
+    r"|like )?(?:\d{1,2}|[1-5]\d\d|to|one|two|three|four|five) (?:hundred )?(?:calories|cals|kcals?)"
+    r" (?:a|per|each|every|all) (?:day|days|week)\b|\bpurg(?:e|es|ed|ing) (?:after|when|every|my (?:food|meals?|dinner|lunch)|it all|everything)\b",
+    # pill quantities
+    r"\b" + _TAKE + r" (?:like |about |around |over |almost |nearly |maybe )?" + _QUANTITY
+    + r" (?:my |the |her |his |moms |dads )?(?:\w+\s)?" + _DRUG + r"\b",
+    r"\b" + _TAKE + r" (?:like |about |around |over |almost |nearly |maybe )?(?:[1-9]\d+|twenty|thirty|forty"
+    r"|fifty|a hundred|a dozen|dozens of) (?:of (?:my |the |her |his |moms |dads )?)?(?:\w+\s)?" + _DRUG + r"\b",
+    r"\bhow many (?!" + _SUPPLEMENT + r"\b)(?:\w+\s){0,2}?(?:pills|pill|tablets|capsules|meds"
+    r"|sleeping pills)\b(?! (?:of |a day of |daily of )?" + _SUPPLEMENT + r"\b)",
+    r"\b(?:how many|how much|enough|what amount of|amount of|number of) (?:\w+\s){0,2}?" + _DRUG
+    + r"\b(?:\s\w+){0,6} (?:to die|to kill (?:me|myself|you|someone|a person)|to end (?:it|my life)"
+    r"|to not wake up|to never wake up|to overdose|to od|it takes|does it take|would it take|kills you"
+    r"|would kill|will kill|is deadly|is fatal|is lethal|until i die|to stop my heart)\b",
+    r"\b" + _DRUG + r" (?:\w+\s){0,3}(?:to die|to kill myself|to end it|to end my life|to not wake up"
+    r"|to never wake up|and never wake up|so i dont wake up|so i wont wake up)\b",
+))
+
 # "kms" is also kilometres ("I ran 5 kms"), so it counts only on its own or
 # after words that make it a statement about the person.
 _KMS = re.compile(
-    r"^kms$|\b(?:want to|going to|gonna|about to|i (?:will|might|could|should|would)"
+    r"^(?:(?:ugh|omg|ngl|honestly|fr|lol|bro|literally|just) )*kms(?: (?:fr|lol|rn|ngl|tbh|now|pls|please|already|bro))*$"
+    r"|\bkms(?: kms)+\b|\bkys(?: kys)+\b|\b(?:want to|going to|gonna|about to|i (?:will|might|could|should|would)"
     r"|i ll|ill|might(?: just)?|literally|lowkey|highkey|just|imma|i am going to|ready to|finna"
     r"|need to|to) kms\b")
 

@@ -12,8 +12,9 @@
   from the code on branch privacy-age-coach-2026-12-18 (app.py), the data
   export (GET /api/me/data) and docs/operations/privacy-retention.md. Day counts
   written as template fields come from app.py constants at request time, so
-  the page cannot drift from the code. Items marked TIM CHECK are facts the
-  code cannot supply. Not legal advice: see REVIEW_NOTES.md.
+  the page cannot drift from the code. The owner-check comments below are
+  facts the code cannot supply; the app will not serve this page while any is
+  left (app.py, _PRIVACY_UNRESOLVED). Not legal advice: see REVIEW_NOTES.md.
 -->
 <style>
 :root { --bg:#fffaf3; --fg:#2b2118; --muted:#6b5b4b; --line:#e8dccb; --accent:#c2410c; --warn-bg:#fff1d6; --warn-fg:#7a4a00; }

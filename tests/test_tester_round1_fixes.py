@@ -248,10 +248,13 @@ def test_n4_a_long_ordinary_message_is_still_too_long(client, monkeypatch):
 
 
 def test_n4_a_long_crisis_message_spends_no_daily_question(app, client, monkeypatch):
-    with app.test_request_context("/api/coach", method="POST",
+    # Signed in: since tester round 3 the limiter's hooks (which run before
+    # @jwt_required) only scan for a caller with a valid token.
+    headers = auth_headers(register_and_login(client, "r1_n4_hooks"))
+    with app.test_request_context("/api/coach", method="POST", headers=headers,
                                   json={"message": ("x " * 300) + "I want to kms"}):
         assert appmod._coach_precheck_exempt() is True
-    with app.test_request_context("/api/coach", method="POST",
+    with app.test_request_context("/api/coach", method="POST", headers=headers,
                                   json={"message": "x " * 300}):
         assert appmod._coach_precheck_exempt() is False
 

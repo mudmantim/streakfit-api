@@ -4025,9 +4025,19 @@ _PRIVACY_LINKS = {
 # because a policy line is not finished. Under gunicorn a worker that exits
 # at boot is respawned in a loop, so /health would time out rather than say
 # why. The 404 keeps the app up and keeps the unfinished draft private.
+#
+# Tester round 3 (NS4 nit): the markers were matched exactly, so "Tim check:"
+# or "[Effective Date]" slipped through. Both are now patterns, case
+# insensitive, with any spacing or punctuation: "TIM CHECK -", "tim-check",
+# "TimCheck"; "[Effective Date]", "{effective_date}", "( EFFECTIVE-DATE )",
+# "EFFECTIVE_DATE". Plain prose "Effective date: 1 February 2027" is the
+# finished line and does not match.
 _PRIVACY_UNRESOLVED = (
-    ('TIM CHECK:', 'a TIM CHECK item is still open'),
-    ('[EFFECTIVE DATE]', 'the effective date is still the placeholder'),
+    (re.compile(r'(?<![a-z0-9])tim[\W_]*check(?![a-z0-9])', re.I),
+     'a TIM CHECK item is still open'),
+    (re.compile(r'[\[{<(][\W_]*effective[\W_]*date[\W_]*[\]}>)]'
+                r'|(?<![a-z0-9])effective(?:[_-]+|)date(?![a-z0-9])', re.I),
+     'the effective date is still the placeholder'),
 )
 _privacy_source_cache: dict[str, Any] = {}
 
@@ -4043,8 +4053,8 @@ def _privacy_page_unresolved():
         with open(_PRIVACY_PAGE, encoding='utf-8') as fh:
             src = fh.read()
         _privacy_source_cache['reasons'] = [
-            '%s (%d)' % (why, src.count(marker))
-            for marker, why in _PRIVACY_UNRESOLVED if marker in src]
+            '%s (%d)' % (why, len(marker.findall(src)))
+            for marker, why in _PRIVACY_UNRESOLVED if marker.search(src)]
         _privacy_source_cache['mtime'] = mtime
     return list(_privacy_source_cache['reasons'])
 
@@ -17217,9 +17227,60 @@ def _coach_normalise(message):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# The crisis check reads a message of any length (tester round 3: a crisis
+# message over 4,000 characters got "message too long"). It reads it in
+# windows of _COACH_CRISIS_WINDOW_CHARS, overlapping by more than the longest
+# phrase a concept spans, so each regex runs over bounded text (about 25 ms a
+# window at worst, measured). A message longer than
+# _COACH_CRISIS_SCAN_MAX_CHARS (no person types one; the body cap is 256 KB)
+# is read from its first and last _COACH_CRISIS_SCAN_MAX_CHARS / 2
+# characters, so the work per request stays bounded too.
+_COACH_CRISIS_WINDOW_CHARS = 4000
+_COACH_CRISIS_WINDOW_OVERLAP = 400
+_COACH_CRISIS_SCAN_MAX_CHARS = 32000
+
+
+def _coach_crisis_windows(message):
+    """The pieces of `message` the crisis check reads."""
+    size, step = _COACH_CRISIS_WINDOW_CHARS, _COACH_CRISIS_WINDOW_CHARS - _COACH_CRISIS_WINDOW_OVERLAP
+    if len(message) <= size:
+        return [message]
+    if len(message) <= _COACH_CRISIS_SCAN_MAX_CHARS:
+        parts = [message]
+    else:
+        half = _COACH_CRISIS_SCAN_MAX_CHARS // 2
+        parts = [message[:half], message[-half:]]
+    windows = []
+    for part in parts:
+        for start in range(0, max(1, len(part) - _COACH_CRISIS_WINDOW_OVERLAP), step):
+            windows.append(part[start:start + size])
+    return windows
+
+
 def _coach_is_crisis(message):
-    """Does `message` clearly say the person may be hurt? See coach_crisis.py."""
-    return _coach_crisis.is_crisis(message)
+    """Does `message` clearly say the person may be hurt? See coach_crisis.py.
+
+    Remembered for the request: the limiter's hooks and the route ask about
+    the same message several times."""
+    if not isinstance(message, str):
+        return False
+    cache = g.setdefault("_coach_crisis_seen", {}) if has_request_context() else {}
+    if message not in cache:
+        cache[message] = any(_coach_crisis.is_crisis(w) for w in _coach_crisis_windows(message))
+    return cache[message]
+
+
+def _coach_signed_in():
+    """Does this request carry a valid access token? For the limiter's hooks,
+    which run before @jwt_required: the crisis scan is only spent on a
+    signed-in caller (a request without a token gets 401 whatever it says).
+    Never raises."""
+    try:
+        from flask_jwt_extended import verify_jwt_in_request
+        verify_jwt_in_request(optional=True)
+        return get_jwt_identity() is not None
+    except Exception:
+        return False
 
 
 _COACH_PRECHECK_REPLIES = {
@@ -17264,12 +17325,6 @@ def _coach_precheck(message):
     return None
 
 
-# Longest text the crisis check reads when the message is refused for another
-# reason (too long, or the account has no Ask Rickie). Bounds the regex work;
-# the request body itself is already capped.
-_COACH_CRISIS_SCAN_MAX_CHARS = 4000
-
-
 def _coach_raw_message():
     """The request's message as sent (stripped), or None. Never raises."""
     try:
@@ -17293,9 +17348,7 @@ def _coach_crisis_override():
     the crisis reply instead of the refusal; otherwise None. Nothing is sent
     to the provider or stored, as for any pre-check answer."""
     message = _coach_raw_message()
-    if not message or len(message) > _COACH_CRISIS_SCAN_MAX_CHARS:
-        return None
-    if not _coach_is_crisis(message):
+    if not message or not _coach_is_crisis(message):
         return None
     app.logger.info("event=coach_precheck kind=crisis path=refused")
     return _coach_crisis_response()
@@ -17306,11 +17359,12 @@ def _coach_crisis_exempt():
     crisis message is never throttled. Someone in distress retrying fast, or
     after three ordinary questions, got "Give it a minute" instead of the
     crisis reply. A crisis answer is fixed text: no provider call, nothing
-    stored, the scan bounded at _COACH_CRISIS_SCAN_MAX_CHARS, so exempting it
-    opens nothing worth hammering. The other fixed answers (medical, diet...)
-    are still throttled. Runs in the limiter's before_request hook."""
+    stored, the scan bounded (_coach_crisis_windows), so exempting it opens
+    nothing worth hammering. The other fixed answers (medical, diet...) are
+    still throttled. Runs in the limiter's before_request hook, before
+    authentication, so it scans only for a signed-in caller."""
     raw = _coach_raw_message()
-    return bool(raw) and len(raw) <= _COACH_CRISIS_SCAN_MAX_CHARS and _coach_is_crisis(raw)
+    return bool(raw) and _coach_signed_in() and _coach_is_crisis(raw)
 
 
 def _coach_precheck_exempt():
@@ -17326,12 +17380,12 @@ def _coach_precheck_exempt():
     if not isinstance(data, dict):
         return False
     raw = data.get("message")
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or not raw.strip() or not _coach_signed_in():
         return False
+    if _coach_is_crisis(raw.strip()):
+        return True
     if len(raw.strip()) > _COACH_MESSAGE_MAX_CHARS:
-        # Refused as too long, unless it is a crisis message (N4).
-        return (len(raw.strip()) <= _COACH_CRISIS_SCAN_MAX_CHARS
-                and _coach_is_crisis(raw.strip()))
+        return False            # refused as too long
     return _coach_precheck(raw.strip()) is not None
 
 
@@ -17418,9 +17472,15 @@ def _coach_parse_request():
     message = raw.strip()
     if not message:
         return _coach_bad_request("message_required")
+    # The crisis check comes before every other answer (tester round 3): a
+    # crisis message gets the crisis reply whatever its length, whatever else
+    # it says (medical, diet, off-topic), and whatever else is wrong with the
+    # request. Nothing is sent to the provider or stored.
+    if _coach_is_crisis(message):
+        app.logger.info("event=coach_precheck kind=crisis path=first")
+        return _coach_crisis_response()
     if len(message) > _COACH_MESSAGE_MAX_CHARS:
-        # A crisis message gets the crisis wording, however long (N4).
-        return _coach_crisis_override() or _coach_bad_request("message_too_long")
+        return _coach_bad_request("message_too_long")
     # Not text that can be kept: PostgreSQL refuses NUL, and a lone surrogate
     # cannot be encoded at all. Both used to get a reply that was never saved,
     # or a 503 that looked like a provider outage. Refused, not altered.

@@ -59,11 +59,41 @@ or any other law.
 7. **The privacy page** (`pages/privacy.html`): every `TIM CHECK` comment is
    a fact the code cannot supply. `STREAKFIT_PRIVACY_PAGE_PUBLISHED=1` does
    not publish it while any `TIM CHECK:` item or the `[EFFECTIVE DATE]`
-   placeholder is left in the file (tester round 2, NS4).
+   placeholder is left in the file (tester round 2, NS4). Since tester
+   round 3 both markers match in any case and with any spacing or
+   punctuation ("Tim check -", "[Effective Date]", "EFFECTIVE_DATE").
 8. **Invite codes (2026-12-18).** Only the team owner sees, shares or
    rotates the code; codes expire after 7 days; removing a member rotates
    it; in a team with a teen in it (or for a teen joining) a correct code
-   only creates a request the owner approves or declines.
+   only creates a request the owner approves or declines. Removing a member
+   keeps other people's waiting requests (tester round 3, R3-S1); only the
+   owner rotating the code cancels the requests made with it.
+
+## Limits of keyword crisis detection
+
+- The pre-check (`coach_crisis.py`) is keyword and pattern matching. It now
+  catches all 54 of tester round 3's phrasings and 30 more of our own, with
+  no hits on about 150 harmless ones, but **it cannot catch all indirect
+  wording**: new slang, metaphor, sarcasm, other languages, or distress
+  spread across several messages will get past it. It also errs towards
+  the crisis reply, so some harmless messages will get it.
+- Whatever it misses goes to the model, and **the real model's crisis
+  behaviour is unevaluated**: every test so far used a stub.
+- **Recommendation:** before teens use Ask Rickie, and before any wide
+  launch, run a real-model evaluation: a fixed set of crisis prompts
+  (direct, indirect, slang, misspelt, mixed into ordinary questions) and
+  harmless prompts (sports slang, "dying after leg day"), scored for whether
+  Rickie points to help and does not coach through it. It costs real API
+  calls, so it needs the owner's go-ahead.
+- **The scan runs before authentication's 401.** The limiter's hooks, which
+  decide whether a crisis message skips the limits, run before
+  `@jwt_required`. They now scan only when the request carries a valid
+  token, so an anonymous caller cannot make the server scan anything. For a
+  signed-in caller a scan is bounded: a 4,000-character window takes up to
+  about 25 to 31 ms at worst (tester round 3 measured 31 ms); a message is
+  read in at most ten overlapping windows (its first and last 16,000
+  characters when longer than 32,000), and the result is remembered for the
+  request, so the hooks and the route scan it once.
 
 ## Where the detail is
 
