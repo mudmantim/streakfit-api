@@ -1674,7 +1674,7 @@ function _buildMemberModerationControls(data, member) {
             subject_type: 'user',
             reported_user_id: member.user_id,
             team_id: data.id
-        });
+        }, member.user_id);
     });
     box.appendChild(reportBtn);
 
@@ -1695,7 +1695,34 @@ var REPORT_CATEGORY_LABELS = [
 ];
 
 
-function _openReportPicker(anchorEl, payload) {
+// "Report and block" (tester round 1, S4): after a report goes through, the
+// same picker offers to block the person too. Reporting first keeps the
+// evidence; the server also accepts a report after a block now.
+function _offerBlockAfterReport(picker, blockUserId) {
+    if (!blockUserId || blockedUserIds.indexOf(blockUserId) !== -1) return;
+    var blockBtn = document.createElement('button');
+    blockBtn.type = 'button';
+    blockBtn.className = 'report-picker-btn report-picker-block';
+    blockBtn.textContent = 'Block them too';
+    blockBtn.addEventListener('click', async function () {
+        blockBtn.disabled = true;
+        var res = await api('/api/blocks/' + blockUserId, 'PUT');
+        if (res && (res.status === 204 || res.status === 200)) {
+            if (blockedUserIds.indexOf(blockUserId) === -1) blockedUserIds.push(blockUserId);
+            blockBtn.textContent = 'Blocked';
+            if (_teamPanelTeamId) {
+                _loadTeamMessages(_teamPanelTeamId);
+                _loadTeamInfo(_teamPanelTeamId);   // the roster's Block reads Unblock
+            }
+        } else {
+            blockBtn.disabled = false;
+            blockBtn.textContent = 'That did not work. Try again.';
+        }
+    });
+    picker.appendChild(blockBtn);
+}
+
+function _openReportPicker(anchorEl, payload, blockUserId) {
     var existing = anchorEl.querySelector('.report-picker');
     if (existing) { existing.remove(); return; }
 
@@ -1726,6 +1753,7 @@ function _openReportPicker(anchorEl, payload) {
                 : 'That did not send. Try again in a moment.';
             picker.innerHTML = '';
             picker.appendChild(done);
+            if (res && res.status === 201) _offerBlockAfterReport(picker, blockUserId);
         });
         picker.appendChild(btn);
     });
@@ -2149,7 +2177,7 @@ function _appendTeamMsg(m) {
                 subject_type: m.photo ? 'photo' : 'message',
                 subject_ref: m.photo ? m.photo.public_id : m.message_id,
                 team_id: _teamPanelTeamId
-            });
+            }, m.sender_user_id);
         });
         modRow.appendChild(reportMsgBtn);
         wrap.appendChild(modRow);

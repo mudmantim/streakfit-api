@@ -634,13 +634,13 @@ def test_blocking_and_urgent_reporting_survive_an_appeal(client, team, admin_env
     say(client, owner, t['id'], 'something alarming')
     msg = [m for m in thread(client, owner, t['id'])][-1]
 
-    # Blocked, so that specific message is not reportable — but the person is.
-    # Both halves are asserted. The comment used to claim the first half while
-    # only the second was checked, which is a claim nothing was holding up.
+    # Their OWN block no longer stops the member reporting that message
+    # (tester round 1, S4: block first, report after, keeps the evidence);
+    # the person is reportable too. Both halves are asserted.
     assert client.post('/api/reports', json={
         'category': 'child_safety', 'subject_type': 'message',
         'subject_ref': msg['message_id'], 'team_id': t['id']},
-        headers=auth_headers(member)).status_code == 404
+        headers=auth_headers(member)).status_code == 201
 
     r = client.post('/api/reports', json={
         'category': 'child_safety', 'subject_type': 'user',

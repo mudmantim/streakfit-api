@@ -150,10 +150,19 @@ def run(api, results, scenario):
         )
         results.check("security.non_creator_cannot_remove", status == 403, f"status={status}")
 
-        status, _ = api.request(
+        status, body = api.request(
             "DELETE", f"/api/teams/{team_id}/members/{target_id}", token=users["a"]["token"]
         )
         results.check("security.creator_removes_member", status == 200, f"status={status}")
+        # Removing someone rotates the code they knew (tester round 1, S5).
+        rotated = (body or {}).get("invite_code") if status == 200 else None
+        if results.check("security.removal_rotates_invite_code",
+                         bool(rotated) and rotated != new_code, f"rotated={rotated!r}"):
+            status, _ = api.request("POST", f"/api/teams/{team_id}/join",
+                                    token=users["outsider"]["token"], body={"code": new_code})
+            results.check("security.removed_member_cannot_rejoin_with_old_code",
+                          status == 403, f"status={status}")
+            new_code = rotated
 
         status, _ = api.request("GET", f"/api/teams/{team_id}/messages", token=users["outsider"]["token"])
         results.check("security.removed_member_loses_chat", status == 403, f"status={status}")

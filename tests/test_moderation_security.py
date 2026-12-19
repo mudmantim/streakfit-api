@@ -302,16 +302,30 @@ def test_already_restricted_content_can_still_be_reported_by_someone_else(client
         headers=auth_headers(outsider)).status_code == 404
 
 
-def test_a_blocked_persons_content_cannot_be_reported(client, two_teams):
+def test_content_from_someone_who_blocked_you_cannot_be_reported(client, two_teams):
     mallory, owner, victim, team_a, team_b = two_teams
-    say(client, victim, team_b['id'], 'from someone blocked')
-    msg = find(client, mallory, team_b['id'], 'from someone blocked')
-    client.put(f'/api/blocks/{uid(client, victim)}', headers=auth_headers(mallory))
+    say(client, victim, team_b['id'], 'from someone who blocked mallory')
+    msg = find(client, mallory, team_b['id'], 'from someone who blocked mallory')
+    client.put(f'/api/blocks/{uid(client, mallory)}', headers=auth_headers(victim))
     r = client.post('/api/reports', json={
         'category': 'spam', 'subject_type': 'message',
         'subject_ref': msg['message_id'], 'team_id': team_b['id']},
         headers=auth_headers(mallory))
     assert r.status_code == 404
+
+
+def test_blocking_first_does_not_stop_you_reporting_what_they_sent(client, two_teams):
+    """Tester round 1, S4: the reporter's OWN block is ignored, so "block,
+    then report" works and still captures the evidence."""
+    mallory, owner, victim, team_a, team_b = two_teams
+    say(client, victim, team_b['id'], 'something nasty')
+    msg = find(client, mallory, team_b['id'], 'something nasty')
+    client.put(f'/api/blocks/{uid(client, victim)}', headers=auth_headers(mallory))
+    r = client.post('/api/reports', json={
+        'category': 'harassment', 'subject_type': 'message',
+        'subject_ref': msg['message_id'], 'team_id': team_b['id']},
+        headers=auth_headers(mallory))
+    assert r.status_code == 201
 
 
 def test_every_refusal_gives_the_same_answer(client, two_teams):

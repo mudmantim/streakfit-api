@@ -9843,9 +9843,26 @@ def remove_team_member(team_id, member_user_id):
         return jsonify({"error": "Not a member of this team"}), 404
 
     db.session.delete(membership)
+    # The removed person still knows the code, and with it could walk straight
+    # back in (tester round 1, S5). Removing someone rotates it, under the
+    # same team lock every join takes before it reads the code.
+    new_code = _rotate_invite_code_locked(team_id)
     db.session.commit()
 
-    return jsonify({"message": "Member removed"}), 200
+    return jsonify({"message": "Member removed", "invite_code": new_code}), 200
+
+
+def _rotate_invite_code_locked(team_id):
+    """A fresh invite code for `team_id` (the caller holds the team lock and
+    commits). Returns it, or None for a team with no code row."""
+    invite = db.session.execute(
+        db.select(TeamInviteCode).where(TeamInviteCode.team_id == team_id)
+    ).scalar_one_or_none()
+    if invite is None:
+        return None
+    invite.code = _generate_team_invite_code()
+    invite.rotated_at = datetime.utcnow()
+    return invite.code
 
 
 @app.route('/api/teams/<int:team_id>/owner', methods=['POST'])
@@ -11322,6 +11339,17 @@ def _blocked_ids_for(user_id):
     return out
 
 
+def _blocked_by(blocker_user_id, blocked_user_id):
+    """True if `blocker_user_id` has blocked `blocked_user_id` (one direction)."""
+    if blocker_user_id is None or blocked_user_id is None:
+        return False
+    return db.session.execute(
+        db.select(db.func.count(UserBlock.id)).where(
+            UserBlock.blocker_user_id == blocker_user_id,
+            UserBlock.blocked_user_id == blocked_user_id)
+    ).scalar() > 0
+
+
 def _is_blocked_between(a_user_id, b_user_id):
     """True if either has blocked the other. Used on WRITE paths."""
     if a_user_id is None or b_user_id is None or a_user_id == b_user_id:
@@ -11505,13 +11533,40 @@ def _resolve_reportable_content(user_id, subject_type, subject_ref):
     # by the same message, where the second is turned away because the first
     # got there first. Each report keeps its own restriction row, so both
     # holds have to be lifted before the content comes back.
-    # A blocked person's content is not visible to this reporter either.
-    if author_id is not None and author_id in _blocked_ids_for(user_id):
+    # Content from someone who blocked THIS reporter stays unreachable. The
+    # reporter's OWN blocks are ignored (tester round 1, S4): blocking someone
+    # first and then reporting what they sent used to be a 404, so the safer
+    # order of actions lost the evidence.
+    if author_id is not None and _blocked_by(author_id, user_id):
         return None
 
     context["team_id"] = team_id
     return {"team_id": team_id, "author_id": author_id,
             "content_text": content_text, "context": context}
+
+
+PERSON_REPORT_MESSAGE_LIMIT = 20
+
+
+def _person_report_messages(reporter_id, reported_user_id, team_id):
+    """The reported person's latest text messages in `team_id` that the
+    reporter could see (sent after the reporter joined), oldest first."""
+    joined = db.session.execute(
+        db.select(TeamMembership.joined_at).where(
+            TeamMembership.team_id == team_id, TeamMembership.user_id == reporter_id)
+    ).scalar_one_or_none()
+    if joined is None or reported_user_id is None:
+        return []
+    rows = db.session.execute(
+        db.select(TeamMessage).where(
+            TeamMessage.team_id == team_id,
+            TeamMessage.sender_user_id == reported_user_id,
+            TeamMessage.sender_type == 'user',
+            TeamMessage.photo_id.is_(None), TeamMessage.challenge_id.is_(None),
+            TeamMessage.created_at >= joined)
+        .order_by(TeamMessage.created_at.desc()).limit(PERSON_REPORT_MESSAGE_LIMIT)
+    ).scalars().all()
+    return list(reversed(rows))
 
 
 def _capture_report_evidence(report, subject_type, resolved):
@@ -11776,10 +11831,17 @@ def create_report():
                 target_user_id=reported_user_id,
                 note='automatic, pending review: ' + category))
     else:
+        # A person report carried no evidence (tester round 1, S4). It now
+        # snapshots that person's recent text messages in the team, only those
+        # the reporter could see (from when the reporter joined), including
+        # ones the reporter has since hidden by blocking them.
+        recent = _person_report_messages(user_id, reported_user_id, team_id)
         db.session.add(ReportEvidence(
-            report_id=report.id, content_type='user', content_text=None,
+            report_id=report.id, content_type='user',
+            content_text="\n".join(m.body for m in recent) or None,
             author_user_id=reported_user_id,
-            context_json=json.dumps({"team_id": team_id})))
+            context_json=json.dumps({"team_id": team_id,
+                                     "message_ids": [m.public_id for m in recent]})))
 
     db.session.commit()
 
@@ -12212,6 +12274,8 @@ def admin_report_action(public_id):
             # Membership only. Their streak, XP, acorns and mission history are
             # untouched, and so is every other team they are in.
             db.session.delete(membership)
+            # And the code they know no longer lets them back in (S5).
+            _rotate_invite_code_locked(team_id)
         report.status = 'closed'
         report.disposition = 'removed_from_team'
         report.reviewed_at = now
