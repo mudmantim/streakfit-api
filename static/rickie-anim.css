@@ -1,0 +1,160 @@
+/* Rickie, animated (static/rickie-anim.js). Every motion here is a transform
+   or an opacity change, so the compositor runs it. Under
+   prefers-reduced-motion none of it plays and he is the still picture. */
+
+.rka { position: relative; pointer-events: none; }
+
+/* Full body: three same-size layers stacked on one canvas (471 x 512). */
+.rka-full { display: block; width: 180px; aspect-ratio: 471 / 512; }
+.rka-full .rka-hop,
+.rka-full .rka-arm,
+.rka-full .rka-fore,
+.rka-full .rka-layer,
+.rka-full .rka-lids {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.rka-layer { display: block; user-select: none; -webkit-user-drag: none; }
+/* The layers are whole pictures, never cropped (style.css gives every
+   rickie3d <img> object-fit: cover for the round avatars). */
+.rka-full img.rka-layer { object-fit: contain; object-position: 50% 50%; }
+
+/* Round avatar: a wrapper the size of the <img>, lids clipped to the same
+   circle the picture is clipped to (inside its padding). */
+.rka-face { display: inline-flex; flex-shrink: 0; line-height: 0; }
+.rka-face .rka-hop { display: block; position: relative; }
+.rka-face .rka-hop > img { display: block; }
+.rka-face .rka-lids {
+    position: absolute;
+    top: var(--rka-pad, 0px);
+    left: var(--rka-pad, 0px);
+    width: calc(100% - 2 * var(--rka-pad, 0px));
+    height: calc(100% - 2 * var(--rka-pad, 0px));
+    border-radius: 50%;
+    overflow: hidden;
+}
+body.rickie-off .rka-face { display: none; }
+
+.rka-hop, .rka { transform-origin: 50% 100%; }
+
+/* Lids rest fully open (scaled to nothing) and close from the top. */
+.rka-lid {
+    transform: scaleY(0);
+    transform-box: fill-box;
+    transform-origin: 50% 0;
+}
+
+/* ── Idle breath ─────────────────────────────────────────────────────── */
+.rka-idle { animation: rka-breathe 3.8s ease-in-out infinite; }
+@keyframes rka-breathe {
+    0%, 100% { transform: scale(1, 1); }
+    50%      { transform: scale(1.012, 1.028); }
+}
+
+/* ── Blink ───────────────────────────────────────────────────────────── */
+.rka-play-blink .rka-lid { animation: rka-blink 190ms ease-in-out; }
+@keyframes rka-blink {
+    0%   { transform: scaleY(0); }
+    42%  { transform: scaleY(1); }
+    58%  { transform: scaleY(1); }
+    100% { transform: scaleY(0); }
+}
+
+/* ── Wave: arm up, the hand swings from the wrist three times, arm down. */
+.rka-play-wave .rka-arm  { animation: rka-wave-arm 2.2s ease-in-out; }
+.rka-play-wave .rka-fore { animation: rka-wave-hand 2.2s ease-in-out; }
+.rka-play-wave .rka-hop  { animation: rka-wave-lean 2.2s ease-in-out; }
+@keyframes rka-wave-arm {
+    0%       { transform: rotate(0deg); }
+    16%, 84% { transform: rotate(-32deg); }
+    100%     { transform: rotate(0deg); }
+}
+@keyframes rka-wave-hand {
+    0%   { transform: rotate(0deg); }
+    16%  { transform: rotate(-28deg); }
+    27%  { transform: rotate(-52deg); }
+    38%  { transform: rotate(-16deg); }
+    49%  { transform: rotate(-52deg); }
+    60%  { transform: rotate(-16deg); }
+    71%  { transform: rotate(-48deg); }
+    84%  { transform: rotate(-26deg); }
+    100% { transform: rotate(0deg); }
+}
+@keyframes rka-wave-lean {
+    0%, 100% { transform: rotate(0deg); }
+    20%, 80% { transform: rotate(-2deg); }
+}
+
+/* ── Celebrate: crouch, jump with the arm up, land, a small second hop. ── */
+.rka-play-celebrate .rka-hop  { animation: rka-hop 1.5s cubic-bezier(.3, .7, .4, 1); }
+.rka-play-celebrate .rka-arm  { animation: rka-cheer-arm 1.5s ease-in-out; }
+.rka-play-celebrate .rka-fore { animation: rka-cheer-hand 1.5s ease-in-out; }
+@keyframes rka-hop {
+    0%   { transform: translateY(0) scale(1, 1); }
+    10%  { transform: translateY(0) scale(1.07, .9); }
+    26%  { transform: translateY(-24%) scale(.95, 1.08); }
+    38%  { transform: translateY(-28%) scale(1, 1); }
+    52%  { transform: translateY(0) scale(1.08, .9); }
+    62%  { transform: translateY(-9%) scale(.98, 1.03); }
+    74%  { transform: translateY(0) scale(1.04, .96); }
+    86%, 100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes rka-cheer-arm {
+    0%, 6%   { transform: rotate(0deg); }
+    22%, 70% { transform: rotate(-42deg); }
+    100%     { transform: rotate(0deg); }
+}
+@keyframes rka-cheer-hand {
+    0%, 6%   { transform: rotate(0deg); }
+    22%      { transform: rotate(-30deg); }
+    40%      { transform: rotate(-44deg); }
+    56%      { transform: rotate(-22deg); }
+    70%      { transform: rotate(-36deg); }
+    100%     { transform: rotate(0deg); }
+}
+
+/* Streak confetti: up out of him, then falling away. */
+.rka-confetti {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 310;
+}
+.rka-bit {
+    position: fixed;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    opacity: 0;
+    will-change: transform, opacity;
+    animation: rka-bit var(--dur, 1.2s) linear forwards;
+}
+.rka-bit-round { border-radius: 50%; }
+.rka-bit-long { width: 4px; height: 11px; }
+@keyframes rka-bit {
+    0% {
+        opacity: 1;
+        transform: translate(-50%, -50%) rotate(0deg);
+        animation-timing-function: cubic-bezier(.2, .8, .4, 1);
+    }
+    40% {
+        opacity: 1;
+        transform: translate(calc(-50% + var(--tx) * .7), calc(-50% + var(--up)))
+                   rotate(calc(var(--rot) * .45));
+        animation-timing-function: cubic-bezier(.5, 0, .8, .6);
+    }
+    100% {
+        opacity: 0;
+        transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--up) + var(--fall)))
+                   rotate(var(--rot));
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rka, .rka *, .rka-idle { animation: none !important; }
+    .rka-lid { transform: scaleY(0) !important; }
+    .rka-confetti { display: none; }
+}

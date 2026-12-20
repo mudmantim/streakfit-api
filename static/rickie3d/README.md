@@ -58,3 +58,7 @@ The 2D SVGs and `scripts/make_rickie_poses.py` are still in the repo. To go back
 - `static/index.html`
 - `static/kids.html`
 - `app.py` (photo filter overlays)
+
+## Animation layers
+
+`rickie_anim_body`, `rickie_anim_upper` and `rickie_anim_fore` are the `main` pose cut into three same-size layers (471 x 512): the body, the upper arm, and the forearm with the open hand. `static/rickie-anim.js` stacks them and moves them with CSS transforms for the wave and the celebration, and draws the eyelids in SVG for the blink. They are made by `python3 scripts/make_rickie_anim_layers.py`, which prints the pivots and eye positions that `RIG` in `rickie-anim.js` copies. The demo page is `static/rickie-anim-demo.html`.

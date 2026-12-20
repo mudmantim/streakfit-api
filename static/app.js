@@ -3985,6 +3985,8 @@ function _applyRickieExpression() {
         + '.mb-avatar, .today-rickie'
     );
     avatarEls.forEach(function (el) { el.src = src; });
+    // Mode changes land here too: Minimal/Off stop the idle blink and breath.
+    if (_rickieAnimFace) _syncRickieAnim();
 }
 
 function _summarizeProgress(data) {
@@ -4745,6 +4747,58 @@ function showView(name) {
     // Rickie lives on the dashboard. He has no business on the sign-up form,
     // where the only thing that matters is the two fields in front of you.
     if (name === 'dashboard' && window.RickieRoam) window.RickieRoam.mount();
+    if (name === 'dashboard') _syncRickieAnim();
+}
+
+// ── Rickie, animated (static/rickie-anim.js) ────────────────────────────────
+// The home avatar breathes and blinks; a full mission (the streak kept for
+// the day) makes him hop with streak confetti. Off and Minimal keep the still
+// picture, and so does prefers-reduced-motion (rickie-anim.js checks it). To
+// back it all out, set RICKIE_ANIM_ENABLED = false in rickie-anim.js, or
+// localStorage rickie_anim = 'off' on one device.
+var _rickieAnimFace = null;
+
+function _syncRickieAnim() {
+    var A = window.RickieAnim;
+    if (!A || !A.enabled()) return;
+    if (!_rickieAnimFace) _rickieAnimFace = A.attachFace(document.getElementById('today-rickie'));
+    if (!_rickieAnimFace) return;
+    if (_rickieNeutral()) A.stopIdle(_rickieAnimFace);
+    else A.startIdle(_rickieAnimFace);
+}
+
+// On a phone the fifth tap is usually made with the home avatar scrolled out
+// of view (measured at 390x844: the page sits ~270px down), so a hop up there
+// would play to nobody. Then the streak confetti comes from the roaming Rickie
+// if he is on screen, and the avatar keeps its hop for when it is next
+// scrolled into view, within half a minute; after that the moment has passed.
+var RICKIE_CELEBRATE_WAIT_MS = 30000;
+
+function _rickieAnimCelebrate() {
+    var A = window.RickieAnim;
+    if (!A || _rickieNeutral()) return;
+    _syncRickieAnim();
+    var face = _rickieAnimFace;
+    if (face && _onScreen(face)) {
+        A.celebrate(face);
+        return;
+    }
+    var roamer = document.querySelector('.rickie-roam:not(.rickie-roam-hidden)');
+    if (roamer && _onScreen(roamer) && A.moving()) A.confetti(roamer, 16);
+    if (!face || !window.IntersectionObserver || !A.moving()) return;
+    var until = Date.now() + RICKIE_CELEBRATE_WAIT_MS;
+    var io = new IntersectionObserver(function (entries) {
+        if (!entries.some(function (e) { return e.isIntersecting; })) return;
+        io.disconnect();
+        if (Date.now() < until && !_rickieNeutral()) A.celebrate(face);
+    });
+    io.observe(face);
+    setTimeout(function () { io.disconnect(); }, RICKIE_CELEBRATE_WAIT_MS);
+}
+
+function _onScreen(el) {
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight;
 }
 
 // ── Settings menu ─────────────────────────────────────────────────────────────
@@ -7917,6 +7971,7 @@ async function handleCompleteExercise(key, btn, row) {
         var guestDone = guestCompleted.size >= 5;
         showRickieReaction(_pickRickieLine(guestDone ? 'perfectMission' : 'missionComplete'),
                            { confetti: guestDone, celebrate: guestDone });
+        if (guestDone) _rickieAnimCelebrate();
         if (guestDone) {
             currentRickieExpression = getRickieExpression({
                 type: 'mission_complete', perfectMission: true
@@ -7979,6 +8034,8 @@ async function handleCompleteExercise(key, btn, row) {
             // its own line rather than over whatever is currently showing.
             summary.confetti = wasPerfectMission || summary.leveledUp;
             showRickieReaction(_pickRickieLine(poolKey), summary);
+            // All five done is the day's streak kept: Rickie hops for it.
+            if (wasPerfectMission) _rickieAnimCelebrate();
             currentRickieExpression = getRickieExpression({
                 type: 'mission_complete',
                 firstMissionEver: wasFirstMission,

@@ -23,7 +23,35 @@ FIRST_LOG_TEMPLATES = {"First log added. The fire is starting."}
 STAGE_REACHED_TEMPLATES = {"The campfire grew brighter.", "You built this together."}
 
 
+def check_animation_assets(api, results):
+    """Rickie's code-only animation (static/rickie-anim.js): the served page
+    loads its script and stylesheet, both are reachable, the script still
+    honours prefers-reduced-motion, and the three art layers it draws are
+    served. Read-only: GETs only."""
+    import re
+    status, html = api.request("GET", "/", text=True)
+    if not results.check("rickie.anim_page_served", status == 200, f"status={status}"):
+        return
+    refs = {}
+    for name in ("rickie-anim.js", "rickie-anim.css"):
+        m = re.search(r'(?:src|href)="(/static/' + re.escape(name) + r'(?:\?v=[0-9a-f]+)?)"', html)
+        refs[name] = m.group(1) if m else None
+        results.check(f"rickie.anim_{name}_linked", m is not None, f"ref={refs[name]}")
+    if refs["rickie-anim.js"]:
+        status, js = api.request("GET", refs["rickie-anim.js"], text=True)
+        results.check("rickie.anim_js_served", status == 200, f"status={status}")
+        results.check("rickie.anim_js_honours_reduced_motion",
+                      status == 200 and "prefers-reduced-motion" in js, "")
+    if refs["rickie-anim.css"]:
+        status, _css = api.request("GET", refs["rickie-anim.css"], text=True)
+        results.check("rickie.anim_css_served", status == 200, f"status={status}")
+    for layer in ("body", "upper", "fore"):
+        status, _ = api.request("GET", f"/static/rickie3d/rickie_anim_{layer}.webp")
+        results.check(f"rickie.anim_layer_{layer}_served", status == 200, f"status={status}")
+
+
 def run(api, results, scenario):
+    check_animation_assets(api, results)
     team_id = scenario.team_id
     token = scenario.users["a"]["token"]
 
