@@ -3915,11 +3915,11 @@ def award_progress(user, event_type, xp, acorns, team_id=None):
 # holds even for a browser still controlled by the previously deployed worker
 # (its bare-path cache misses every `?v=` URL). Hashes are computed once from the
 # shipped bytes (self-contained: no git/env, never None; per-file so an unchanged
-# asset keeps its URL). Only local .js/.css/.svg/.png refs are stamped; the
+# asset keeps its URL). Only local .js/.css/.svg/.png/.webp refs are stamped; the
 # declarative manifest link is left alone.
 _ASSET_VERSION_CACHE: dict[str, str] = {}
 _VERSIONABLE_ASSET = re.compile(
-    r'((?:src|href)=")(/static/[^"?]+\.(?:js|css|svg|png))(")')
+    r'((?:src|href)=")(/static/[^"?]+\.(?:js|css|svg|png|webp))(")')
 
 
 def _asset_version(static_path):
@@ -8579,7 +8579,7 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
         'render': {
             # Cropped past the edge so he reads as leaning INTO frame rather
             # than being a sticker placed politely in the corner.
-            'overlays': [{'src': '/static/rickie_curious.svg', 'anchor': 'bottom-right',
+            'overlays': [{'src': '/static/rickie3d/rickie_curious_lg.webp', 'anchor': 'bottom-right',
                           'scale': 0.46, 'rotate': -10, 'bleed': 0.12}],
             'vignette': {'strength': 0.25},
         },
@@ -8611,7 +8611,7 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
             'burst': {'from': '#34d399', 'to': '#a7f3d0', 'rays': 18, 'alpha': 0.4},
             'ribbon': {'text': 'MISSION COMPLETE', 'position': 'bottom',
                        'from': '#059669', 'to': '#10b981'},
-            'overlays': [{'src': '/static/rickie_proud.svg', 'anchor': 'bottom-left',
+            'overlays': [{'src': '/static/rickie3d/rickie_proud_lg.webp', 'anchor': 'bottom-left',
                           'scale': 0.34, 'rotate': 6, 'bleed': 0.06}],
         },
     },
@@ -8632,7 +8632,7 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
         'unlock': {'type': 'level', 'value': 3},
         'render': {
             'confetti': {'glyph': '\U0001F330', 'count': 20, 'size': 0.075},
-            'overlays': [{'src': '/static/rickie_happy.svg', 'anchor': 'bottom-right',
+            'overlays': [{'src': '/static/rickie3d/rickie_happy_lg.webp', 'anchor': 'bottom-right',
                           'scale': 0.3, 'rotate': 8, 'bleed': 0.1}],
         },
     },
@@ -8644,11 +8644,11 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
             # Three of him, at different sizes and angles, peeking from three
             # edges -- variety out of the art that already exists.
             'overlays': [
-                {'src': '/static/rickie_happy.svg', 'anchor': 'bottom-left',
+                {'src': '/static/rickie3d/rickie_happy_lg.webp', 'anchor': 'bottom-left',
                  'scale': 0.3, 'rotate': -12, 'bleed': 0.14},
-                {'src': '/static/rickie_proud.svg', 'anchor': 'bottom-right',
+                {'src': '/static/rickie3d/rickie_proud_lg.webp', 'anchor': 'bottom-right',
                  'scale': 0.42, 'rotate': 8, 'bleed': 0.1},
-                {'src': '/static/rickie_curious.svg', 'anchor': 'top-right',
+                {'src': '/static/rickie3d/rickie_main_lg.webp', 'anchor': 'top-right',
                  'scale': 0.22, 'rotate': 16, 'bleed': 0.16},
             ],
             'vignette': {'strength': 0.28},
@@ -8662,7 +8662,7 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
             'burst': {'from': '#818cf8', 'to': '#e9d5ff', 'rays': 20, 'alpha': 0.45},
             'ribbon': {'text': 'CHALLENGE WON', 'position': 'top',
                        'from': '#4338ca', 'to': '#7c3aed'},
-            'overlays': [{'src': '/static/rickie_proud.svg', 'anchor': 'bottom-right',
+            'overlays': [{'src': '/static/rickie3d/rickie_proud_lg.webp', 'anchor': 'bottom-right',
                           'scale': 0.36, 'rotate': -6, 'bleed': 0.08}],
             'frame': {'from': '#4338ca', 'to': '#7c3aed', 'width': 0.026},
         },
@@ -8678,7 +8678,7 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
             'tint': 'saturate(1.35) contrast(1.06) brightness(1.05)',
             'frame': {'from': '#fbbf24', 'to': '#f59e0b', 'width': 0.045},
             'stat': {'show': ['missions'], 'position': 'bottom'},
-            'overlays': [{'src': '/static/rickie_happy.svg', 'anchor': 'top-right',
+            'overlays': [{'src': '/static/rickie3d/rickie_main_lg.webp', 'anchor': 'top-right',
                           'scale': 0.26, 'rotate': 12, 'bleed': 0.1}],
         },
     },
@@ -8713,7 +8713,7 @@ PHOTO_FILTERS: list[dict[str, Any]] = [
             # and delivered Rickie in a corner. This one does what it says.
             'tint': 'saturate(1.2) contrast(1.1)',
             'confetti': {'glyph': '\U0001F4A6', 'count': 16, 'size': 0.07},
-            'overlays': [{'src': '/static/rickie_curious.svg', 'anchor': 'top-left',
+            'overlays': [{'src': '/static/rickie3d/rickie_main_lg.webp', 'anchor': 'top-left',
                           'scale': 0.28, 'rotate': -14, 'bleed': 0.12}],
         },
     },

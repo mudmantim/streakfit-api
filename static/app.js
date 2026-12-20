@@ -3609,7 +3609,7 @@ function _renderTodayStrip(daily) {
     }
 
     var avatar = document.getElementById('today-rickie');
-    if (avatar) avatar.src = RICKIE_EXPRESSION_SVG[currentRickieExpression] || '/static/rickie.svg';
+    if (avatar) avatar.src = RICKIE_EXPRESSION_SVG[currentRickieExpression] || RICKIE_EXPRESSION_SVG.neutral;
 
     var slot = document.getElementById('today-streak-slot');
     if (!slot) return;
@@ -3926,15 +3926,18 @@ function _rickieAllowsReaction(isMilestoneMoment) {
 // Which SVG each expression maps to. Neutral/Happy/Proud/Curious are real
 // Phase A assets; the rest have no dedicated art yet (Phase B), so they fall
 // back to the closest existing expression rather than a broken image.
+// Dec 2026: Tim's approved 3D stills (static/rickie3d/README.md). The name
+// RICKIE_EXPRESSION_SVG is kept so nothing else has to change; the old SVGs
+// stay in static/ for an easy revert.
 var RICKIE_EXPRESSION_SVG = {
-    neutral:     '/static/rickie.svg',
-    happy:       '/static/rickie_happy.svg',
-    proud:       '/static/rickie_proud.svg',
-    curious:     '/static/rickie_curious.svg',
-    celebrating: '/static/rickie_proud.svg',   // placeholder — no dedicated asset yet
-    encouraging: '/static/rickie.svg',         // placeholder — no dedicated asset yet
-    thinking:    '/static/rickie.svg',         // placeholder — no trigger reaches this yet either
-    cozy:        '/static/rickie.svg'          // placeholder — no trigger reaches this yet either
+    neutral:     '/static/rickie3d/rickie_face_sm.webp',
+    happy:       '/static/rickie3d/rickie_happy_lg.webp',
+    proud:       '/static/rickie3d/rickie_proud_lg.webp',
+    curious:     '/static/rickie3d/rickie_curious_lg.webp',
+    celebrating: '/static/rickie3d/rickie_proud_lg.webp',   // placeholder — no dedicated asset yet
+    encouraging: '/static/rickie3d/rickie_face_sm.webp',    // placeholder — no dedicated asset yet
+    thinking:    '/static/rickie3d/rickie_thinking_lg.webp', // no trigger reaches this yet
+    cozy:        '/static/rickie3d/rickie_face_sm.webp'     // placeholder — no trigger reaches this yet either
 };
 
 var currentRickieExpression = 'neutral';
@@ -4531,7 +4534,7 @@ async function openMemoryBook() {
         var header = _mbEl('div', 'mb-header');
         var avatar = document.createElement('img');
         avatar.className = 'mb-avatar';
-        avatar.src = '/static/rickie.svg';
+        avatar.src = RICKIE_EXPRESSION_SVG.neutral;
         avatar.alt = '';
         var headerText = _mbEl('div', 'mb-header-text');
         var mbTitle = _mbEl('h2', 'mb-title', '');
@@ -5590,7 +5593,7 @@ async function loadDailyExercises() {
 
         var rAvatar = document.createElement('img');
         rAvatar.className = 'rickie-avatar-sm rise-again-avatar';
-        rAvatar.src = '/static/rickie.svg';
+        rAvatar.src = RICKIE_EXPRESSION_SVG.neutral;
         rAvatar.alt = '';
 
         var rEmoji = document.createElement('p');
@@ -5883,7 +5886,7 @@ function renderInsightCard(insight) {
 
     var teaserAvatar = document.createElement('img');
     teaserAvatar.className = 'rickie-avatar-sm';
-    teaserAvatar.src = '/static/rickie.svg';
+    teaserAvatar.src = RICKIE_EXPRESSION_SVG.neutral;
     teaserAvatar.alt = 'Rickie';
 
     // The slot rotates across kinds of discovery now, so the teaser says which
@@ -6000,7 +6003,7 @@ function renderBrainBoostCard(brainBoost) {
 
     var teaserAvatar = document.createElement('img');
     teaserAvatar.className = 'rickie-avatar-sm';
-    teaserAvatar.src = '/static/rickie.svg';
+    teaserAvatar.src = RICKIE_EXPRESSION_SVG.neutral;
     teaserAvatar.alt = 'Rickie';
 
     var teaserText = document.createElement('p');
@@ -8871,7 +8874,7 @@ function openCoach(context) {
 
         var avatar = document.createElement('img');
         avatar.className = 'coach-avatar';
-        avatar.src = '/static/rickie.svg';
+        avatar.src = RICKIE_EXPRESSION_SVG.neutral;
         avatar.alt = 'Rickie';
 
         var title = document.createElement('p');

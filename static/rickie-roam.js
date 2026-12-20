@@ -30,21 +30,25 @@
 (function () {
     'use strict';
 
+    /* 3D stills (static/rickie3d/README.md has the full mapping). There is
+     * no 3D walk cycle, so both walk frames are the side view and the step is
+     * a CSS bob keyed off `data-pose` (style.css, off under reduced motion).
+     * The old 2D SVGs are still in static/ for an easy revert. */
     var POSES = {
-        neutral: '/static/rickie.svg',
-        walk_a: '/static/rickie_walk_a.svg',
-        walk_b: '/static/rickie_walk_b.svg',
-        hop: '/static/rickie_hop.svg',
-        sit: '/static/rickie_sit.svg',
-        stretch: '/static/rickie_stretch.svg',
-        yawn: '/static/rickie_yawn.svg',
-        peek: '/static/rickie_peek.svg',
-        acorn: '/static/rickie_acorn.svg',
-        rest: '/static/rickie_rest.svg',
-        cheer: '/static/rickie_cheer.svg',
-        happy: '/static/rickie_happy.svg',
-        curious: '/static/rickie_curious.svg',
-        proud: '/static/rickie_proud.svg'
+        neutral: '/static/rickie3d/rickie_main_sm.webp',
+        walk_a: '/static/rickie3d/rickie_side_sm.webp',
+        walk_b: '/static/rickie3d/rickie_side_sm.webp',
+        hop: '/static/rickie3d/rickie_main_sm.webp',
+        sit: '/static/rickie3d/rickie_front_sm.webp',
+        stretch: '/static/rickie3d/rickie_front_sm.webp',
+        yawn: '/static/rickie3d/rickie_surprised_lg.webp',
+        peek: '/static/rickie3d/rickie_curious_lg.webp',
+        acorn: '/static/rickie3d/rickie_thinking_lg.webp',
+        rest: '/static/rickie3d/rickie_proud_lg.webp',
+        cheer: '/static/rickie3d/rickie_main_sm.webp',
+        happy: '/static/rickie3d/rickie_happy_lg.webp',
+        curious: '/static/rickie3d/rickie_curious_lg.webp',
+        proud: '/static/rickie3d/rickie_proud_lg.webp'
     };
 
     /* The behaviour library.
@@ -297,6 +301,7 @@
     function setPose(name) {
         if (!img || state.pose === name) return;
         state.pose = name;
+        if (el) el.setAttribute('data-pose', name);
         img.src = POSES[name] || POSES.neutral;
     }
 
@@ -812,6 +817,7 @@
         img.className = 'rickie-roam-img';
         img.src = POSES.neutral;
         img.alt = '';
+        el.setAttribute('data-pose', 'neutral');
         el.appendChild(img);
         band.appendChild(el);
         document.body.appendChild(band);

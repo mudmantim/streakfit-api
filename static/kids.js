@@ -57,7 +57,12 @@
             "All done! Your body says thank you."
         ]
     };
-    var POSES = { hello: 'rickie_happy', welcomeBack: 'rickie_hop', move: 'rickie_cheer', done: 'rickie_proud' };
+    var POSES = {
+        hello: '/static/rickie3d/rickie_happy_lg.webp',
+        welcomeBack: '/static/rickie3d/rickie_main_sm.webp',
+        move: '/static/rickie3d/rickie_main_sm.webp',
+        done: '/static/rickie3d/rickie_proud_lg.webp'
+    };
 
     function el(id) { return document.getElementById(id); }
 
@@ -165,8 +170,7 @@
             ? pickFor(pool, today, kind)
             : pool[(lineCount++) % pool.length];
         el('kids-rickie-line').textContent = line;
-        var pose = POSES[kind] || 'rickie_happy';
-        el('kids-rickie').src = '/static/' + pose + '.svg';
+        el('kids-rickie').src = POSES[kind] || POSES.hello;
     }
 
     function renderStats() {

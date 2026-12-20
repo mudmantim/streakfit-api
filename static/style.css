@@ -4179,6 +4179,33 @@ body.theme-classic .theme-btn.active { background: rgba(79,70,229,.2); }
 
 .rickie-roam-still { transition: none !important; }
 
+/* ── Rickie's 3D stills (Dec 2026) ──────────────────────────────────────────
+   The 3D art is not square, so every Rickie <img> says how it fits its box.
+   Round avatars fill the circle from the bottom up (a head-and-shoulders
+   portrait); the roamer is drawn whole, standing on the bottom of his box. */
+img[src*="/static/rickie3d/"] {
+    object-fit: cover;
+    object-position: 50% 100%;
+}
+img.rickie-roam-img[src*="/static/rickie3d/"] {
+    object-fit: contain;
+}
+
+/* No 3D walk cycle exists, so a walk is the side view with a gentle step bob.
+   rickie-roam.js sets data-pose; any other pose ends the bob by itself. */
+.rickie-roam[data-pose="walk_a"] .rickie-roam-img,
+.rickie-roam[data-pose="walk_b"] .rickie-roam-img {
+    animation: rickie-roam-step 380ms ease-in-out infinite;
+}
+@keyframes rickie-roam-step {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    50%      { transform: translateY(-5%) rotate(-2deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .rickie-roam[data-pose="walk_a"] .rickie-roam-img,
+    .rickie-roam[data-pose="walk_b"] .rickie-roam-img { animation: none; }
+}
+
 /* ── "Rickie calls you" — the display name ──────────────────────────────────
    Matches the settings selects rather than inventing a third input style. The
    44px min-height is the tap target uicheck enforces at phone width. */

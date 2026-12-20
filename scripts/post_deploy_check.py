@@ -118,7 +118,8 @@ def check_static_assets(base: str) -> None:
     print("\n[Static assets]")
     for path in (
         "/static/app.js", "/static/style.css", "/static/manifest.json",
-        "/static/rickie.svg", "/static/icons/icon-192.png",
+        "/static/rickie.svg", "/static/rickie3d/rickie_face_sm.webp",
+        "/static/rickie3d/rickie_main_sm.webp", "/static/icons/icon-192.png",
         "/static/exercises/arm_circles.svg",
     ):
         status, _, _ = fetch_text(base + path)

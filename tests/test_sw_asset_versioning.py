@@ -90,7 +90,7 @@ def test_images_and_icons_are_also_versioned_no_stale_visual_shell():
     """Closes the same class for non-executable local assets (rickie.svg, icons)
     referenced by the document."""
     html = _get("/").get_data(as_text=True)
-    unversioned = re.findall(r'(?:src|href)="(/static/[^"?]+\.(?:svg|png))"', html)
+    unversioned = re.findall(r'(?:src|href)="(/static/[^"?]+\.(?:svg|png|webp))"', html)
     assert not unversioned, f"unversioned local asset references remain: {unversioned}"
 
 
