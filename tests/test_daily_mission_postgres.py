@@ -80,7 +80,13 @@ def test_migration_builds_downgrades_and_rebuilds_on_postgres(scratch_db):
     assert down.returncode == 0, down.stderr[-3000:]
     after_down = _shape(scratch_db, 'user')
     assert 'daily_mission' not in after_down['tables']
-    assert set(built['tables']) - set(after_down['tables']) == {'daily_mission'}
+    # Downgrading to the revision before daily_mission also removes every table added after
+    # it (the team join tables of 2026-12-18), so check daily_mission went and that the
+    # previous head's own tables are all still there.
+    removed = set(built['tables']) - set(after_down['tables'])
+    assert 'daily_mission' in removed
+    assert 'user' in after_down['tables'] and 'team' in after_down['tables']
+    assert all(t == 'daily_mission' or t.startswith('team_join') for t in removed), removed
 
     again = _flask(scratch_db, 'upgrade')
     assert again.returncode == 0, again.stderr[-3000:]

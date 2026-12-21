@@ -166,9 +166,10 @@ const start = src.indexOf('async function api(path, method, body) {');
 if (start < 0) { console.error('api() not found'); process.exit(2); }
 const end = src.indexOf('\n}', src.indexOf('return { status: res.status, data: data };', start)) + 2;
 let resp;
-const api = new Function('localStorage','fetch','showView','setError',
+// _dropStaleAccountView (R-2, 2026-12) only acts on a gated device with an account view open; false here.
+const api = new Function('localStorage','fetch','showView','setError','_dropStaleAccountView',
   src.slice(start, end) + '; return api;')(
-  { getItem: () => null, removeItem: () => {} }, async () => resp, () => {}, () => {});
+  { getItem: () => null, removeItem: () => {} }, async () => resp, () => {}, () => {}, () => false);
 let bad = 0;
 const cases = [
   [502, () => { throw new SyntaxError('Unexpected token <'); }],

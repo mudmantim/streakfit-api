@@ -69,7 +69,7 @@ def box_blur(a, r):
 
 
 def background_candidates(rgb, kill_shadow):
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    r, b = rgb[..., 0], rgb[..., 2]
     mn = rgb.min(axis=2)
     mx = rgb.max(axis=2)
     warm = r - b                       # cream/beige fur is clearly warm
@@ -142,8 +142,10 @@ def dilate(mask, n):
     out = mask.copy()
     for _ in range(n):
         o = out.copy()
-        o[1:] |= out[:-1]; o[:-1] |= out[1:]
-        o[:, 1:] |= out[:, :-1]; o[:, :-1] |= out[:, 1:]
+        o[1:] |= out[:-1]
+        o[:-1] |= out[1:]
+        o[:, 1:] |= out[:, :-1]
+        o[:, :-1] |= out[:, 1:]
         out = o
     return out
 

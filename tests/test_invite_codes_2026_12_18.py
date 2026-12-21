@@ -16,7 +16,7 @@ import pytest
 from flask_jwt_extended import create_access_token
 
 import app as appmod
-from app import CoachTurn, Team, TeamInviteCode, TeamJoinRequest, TeamMembership, User, db
+from app import Team, TeamInviteCode, TeamJoinRequest, TeamMembership, User, db
 from conftest import auth_headers
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
