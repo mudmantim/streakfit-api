@@ -1976,6 +1976,9 @@ function _buildLeaveTeamRow(data) {
             } else if (deletesTeam) {
                 // Owner decision #6 (2026-11-14), corrected for review D-R5-1:
                 // true even when a review or legal hold keeps the team for a
+        // The next attempt asks from the start. Keeping "Nobody" chosen meant
+        // the retry said "hand over" while sending no_owner.
+        if (picker) picker.select.value = '';
                 // while, and shown to everybody, so it reveals no report.
                 leaveBtn.textContent = 'Tap again to delete '
                     + (data.name || 'this team') + ' and leave';
