@@ -12121,6 +12121,39 @@ def _share_a_team(user_id, other_user_id):
     ).first() is not None
 
 
+def _was_seen_in_team(user_id, other_user_id, team_id=None):
+    """True when `other_user_id` left something in a team `user_id` is in now
+    (in `team_id`, when given) at or after the moment `user_id` joined it: a
+    message, photo or challenge, or a team moment naming them, which includes
+    the "left the team" one.
+
+    For blocking and reporting somebody who has since left or been removed
+    (audit 2026-12-22: leaving put a person out of reach of both). No
+    membership history is kept, so this reads what they left behind. It uses
+    the same `joined_at` line as the thread and the team history, and skips
+    hidden members, so it never confirms anybody this account could not
+    already see there: a stranger, a missing id and somebody who left before
+    `user_id` joined all answer False.
+    """
+    mine = db.select(TeamMembership.team_id, TeamMembership.joined_at).where(
+        TeamMembership.user_id == user_id)
+    if team_id is not None:
+        mine = mine.where(TeamMembership.team_id == team_id)
+    mine = mine.subquery()
+    for model, person, when in (
+            (TeamMessage, TeamMessage.sender_user_id, TeamMessage.created_at),
+            (TeamMoment, TeamMoment.subject_user_id, TeamMoment.occurred_at),
+            (TeamPhoto, TeamPhoto.sender_user_id, TeamPhoto.created_at),
+            (TeamChallenge, TeamChallenge.created_by_user_id, TeamChallenge.created_at)):
+        if db.session.execute(
+            db.select(model.id).join(mine, mine.c.team_id == model.team_id)
+            .where(person == other_user_id, when >= mine.c.joined_at,
+                   _visible_person_clause(person)).limit(1)
+        ).first() is not None:
+            return True
+    return False
+
+
 @app.route('/api/blocks', methods=['GET'])
 @jwt_required()
 def list_blocks():
@@ -12161,12 +12194,14 @@ def create_block(target_user_id):
         db.select(UserBlock).where(UserBlock.blocker_user_id == user_id,
                                    UserBlock.blocked_user_id == target_user_id)
     ).scalar_one_or_none()
-    # Only a current teammate can be blocked. Creating a row for any real id
+    # Only a teammate can be blocked: a current one, or one who has left but
+    # was seen in the team (_was_seen_in_team). Creating a row for any real id
     # made GET /api/blocks an oracle: it listed the row, with the person's
     # name, so the 204 above hid nothing. A stranger and a missing id now
     # leave the same trace, which is none. Blocking is only offered from a
     # team roster, so nobody the product lets you meet is out of reach.
-    if exists is None and _share_a_team(user_id, target_user_id):
+    if exists is None and (_share_a_team(user_id, target_user_id)
+                           or _was_seen_in_team(user_id, target_user_id)):
         db.session.add(UserBlock(blocker_user_id=user_id, blocked_user_id=target_user_id))
         try:
             db.session.commit()
@@ -12268,7 +12303,9 @@ def create_report():
             return jsonify({"error": "team_id is required to report a person."}), 400
         # Reporting a PERSON still goes through the team you share, because
         # without it the route takes any user id and becomes an existence
-        # oracle. Both memberships are checked against the database.
+        # oracle. Both memberships are checked against the database; for the
+        # reported person, having been seen in the team counts too, so leaving
+        # is not a way out of being reported.
         mine = db.session.execute(
             db.select(TeamMembership).where(TeamMembership.team_id == claimed_team_id,
                                             TeamMembership.user_id == user_id)
@@ -12280,7 +12317,7 @@ def create_report():
                 TeamMembership.team_id == claimed_team_id,
                 TeamMembership.user_id == reported_user_id)
         ).scalar()
-        if not shares_team:
+        if not shares_team and not _was_seen_in_team(user_id, reported_user_id, claimed_team_id):
             return jsonify({"error": "Forbidden"}), 403
         team_id = claimed_team_id
         resolved = None
@@ -12960,8 +12997,9 @@ def admin_report_action(public_id):
             # Membership only. Their streak, XP, acorns and mission history are
             # untouched, and so is every other team they are in.
             db.session.delete(membership)
-            # And the code they know no longer lets them back in (S5).
-            _rotate_invite_code_locked(team_id, target_user_id)
+        # And the code they know no longer lets them back in (S5) -- also when
+        # they left before the review: they still know it.
+        _rotate_invite_code_locked(team_id, target_user_id)
         report.status = 'closed'
         report.disposition = 'removed_from_team'
         report.reviewed_at = now
