@@ -11941,7 +11941,7 @@ def _require_social_privileges(user_id):
     }), 403
 
 
-def _resolve_reportable_content(user_id, subject_type, subject_ref):
+def _resolve_reportable_content(user_id, subject_type, subject_ref, ignore_blocks=False):
     """Find the content, establish where it lives, and decide whether this
     person is allowed to see it. Returns a dict, or None.
 
@@ -12052,7 +12052,12 @@ def _resolve_reportable_content(user_id, subject_type, subject_ref):
     # reporter's OWN blocks are ignored (tester round 1, S4): blocking someone
     # first and then reporting what they sent used to be a 404, so the safer
     # order of actions lost the evidence.
-    if author_id is not None and _blocked_by(author_id, user_id):
+    #
+    # `ignore_blocks` is for urgent child-safety reports, which stay available
+    # to everybody, always (owner decision, see create_report). Without it an
+    # offender could send something to a child, block them, and make their
+    # report a 404 (audit 2026-12-22). Every other limit above still applies.
+    if not ignore_blocks and author_id is not None and _blocked_by(author_id, user_id):
         return None
 
     context["team_id"] = team_id
@@ -12282,7 +12287,9 @@ def create_report():
     else:
         if subject_ref is None:
             return jsonify({"error": "subject_ref is required for content reports."}), 400
-        resolved = _resolve_reportable_content(user_id, subject_type, subject_ref)
+        resolved = _resolve_reportable_content(
+            user_id, subject_type, subject_ref,
+            ignore_blocks=category in AUTO_RESTRICT_CATEGORIES)
         if resolved is None:
             # One answer for every refusal -- missing, someone else's, before
             # you joined, deleted, expired, already withheld. Distinguishing
