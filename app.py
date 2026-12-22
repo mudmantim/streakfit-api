@@ -12774,11 +12774,13 @@ def admin_photo_evidence(public_id):
         audit('purged' if row.purged_at else 'unavailable')
         return jsonify({"error": "evidence_unavailable",
                         "reason": row.unavailable_reason or 'purged'}), 404
-    if row.expires_at <= datetime.utcnow():
+    if row.expires_at <= datetime.utcnow() and not report.legal_hold:
         # Past its retention window but not yet swept. Refuse rather than
         # serve: the sweep's timing must not decide whether a promise holds.
         audit('purged')
         return jsonify({"error": "evidence_unavailable", "reason": "expired"}), 404
+        # A legal hold suspends that window (policy, decision 6), so held
+        # evidence stays readable: keeping it unopenable served nobody.
 
     cipher, _key_id = _evidence_cipher()
     if cipher is None:
@@ -12820,9 +12822,16 @@ def admin_legal_hold(public_id):
     report = _load_report_for_action(public_id)
     if report is None:
         abort(404)
-    data = request.get_json(silent=True) or {}
-    hold = bool(data.get('hold'))
-    reason = (data.get('reason') or '').strip()[:200]
+    # `hold` has to be said outright. Reading it as bool(...) meant an empty
+    # body, malformed JSON or a misspelled key RELEASED the hold, and the next
+    # sweep then deleted what it was protecting (audit 2026-12-22).
+    data = request.get_json(silent=True)
+    hold = data.get('hold') if isinstance(data, dict) else None
+    if not isinstance(hold, bool):
+        db.session.rollback()
+        return jsonify({"error": "hold must be true (set) or false (release).",
+                        "code": "hold_required"}), 400
+    reason = str(data.get('reason') or '').strip()[:200]
     if hold and not reason:
         return jsonify({"error": "A legal hold requires a reason."}), 400
     report.legal_hold = hold
