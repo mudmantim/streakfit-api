@@ -162,7 +162,14 @@
     var content = readContent();
     var today = dayString(new Date());
     var state = load();
+    var saved = true;          // false once this browser refuses to store
     var lineCount = 0;
+
+    // Before every change: another tab may have ticked a move, or deleted
+    // everything, since this one read it. Writing back this tab's old copy
+    // undid both. Without storage, this page's copy is all there is.
+    function refresh() { if (saved) state = load(); }
+    function keep() { saved = save(state); }
 
     function say(kind) {
         var pool = LINES[kind] || LINES.hello;
@@ -175,7 +182,7 @@
 
     function renderStats() {
         var s = streakInfo(state, today);
-        if (s.run > (state.best || 0)) { state.best = s.run; save(state); }
+        if (s.run > (state.best || 0)) { state.best = s.run; keep(); }
         el('kids-streak').textContent = String(s.run);
         el('kids-best').textContent = String(state.best || 0);
         el('kids-acorns').textContent = String(s.acorns);
@@ -226,11 +233,13 @@
                 btn.setAttribute('aria-pressed', done ? 'true' : 'false');
             }
             btn.addEventListener('click', function () {
+                if (newDay()) return;      // that button was for yesterday
+                refresh();
                 var day = state.days[today] || [];
                 var at = day.indexOf(ex.key);
                 if (at >= 0) day.splice(at, 1); else day.push(ex.key);
                 if (day.length) state.days[today] = day; else delete state.days[today];
-                save(state);
+                keep();
                 paint();
                 renderStats();
                 var all = moves.every(function (m) { return (state.days[today] || []).indexOf(m.key) >= 0; });
@@ -296,15 +305,34 @@
     }
 
     var moves = null;
-    if (!content || !content.exercises) {
-        el('kids-unavailable').hidden = false;
-    } else {
+    function showDay() {
+        if (!content || !content.exercises) {
+            el('kids-unavailable').hidden = false;
+            return;
+        }
         moves = todaysMoves(content, today);
         renderMoves(moves);
         var d = pickFor(content.discoveries, today, 'discovery');
         el('kids-discovery').textContent = d ? d.text : '';
         el('kids-joke').textContent = pickFor(content.jokes, today, 'joke') || '';
     }
+
+    // A page left open past midnight: put the new day on screen. True if it did.
+    function newDay() {
+        var now = dayString(new Date());
+        if (now === today) return false;
+        today = now;
+        refresh();
+        showDay();
+        renderStats();
+        say('hello');
+        return true;
+    }
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'hidden') newDay();
+    });
+
+    showDay();
     var info = renderStats();
     say(info.run === 0 && info.anyBefore ? 'welcomeBack' : 'hello');
     setUpDelete();
