@@ -1487,7 +1487,16 @@ async function openModerationDecisions() {
         (appeals.data || []).forEach(function (a) { byDecision[a.decision_id] = a; });
     }
 
-    var rows = (decisions && decisions.status === 200) ? (decisions.data || []) : [];
+    if (!decisions) return;                // signed out while loading
+    if (decisions.status !== 200) {
+        // Not "no decisions": there may be one, and it can be appealed.
+        var failed = document.createElement('p');
+        failed.className = 'moderation-empty';
+        failed.textContent = 'That did not load. Try again in a moment.';
+        host.appendChild(failed);
+        return;
+    }
+    var rows = decisions.data || [];
     if (!rows.length) {
         var none = document.createElement('p');
         none.className = 'moderation-empty';
@@ -1507,7 +1516,7 @@ async function openModerationDecisions() {
 
         var when = document.createElement('p');
         when.className = 'moderation-decision-when';
-        when.textContent = new Date(d.decided_at).toLocaleDateString();
+        when.textContent = _parseServerTime(d.decided_at).toLocaleDateString();
         card.appendChild(when);
 
         var existing = byDecision[d.decision_id];
@@ -1557,24 +1566,30 @@ function _buildAppealForm(decision, card) {
     send.type = 'button';
     send.className = 'moderation-appeal-btn';
     send.textContent = 'Appeal this';
+    var out = document.createElement('p');
+    out.className = 'moderation-decision-state';
+    out.setAttribute('role', 'status');
     send.addEventListener('click', async function () {
         send.disabled = true;
+        out.textContent = '';
         var res = await api('/api/appeals', 'POST', {
             decision_id: decision.decision_id,
             reason: input.value.trim() || null
         });
-        var out = document.createElement('p');
-        out.className = 'moderation-decision-state';
-        out.setAttribute('role', 'status');
         // Says nothing about who reported anything or what happens next.
         out.textContent = (res && res.status === 201)
             ? 'Appeal submitted. Someone will look at this.'
             : (res && res.status === 409)
                 ? 'You have already appealed this one.'
                 : 'That did not send. Try again in a moment.';
-        form.replaceWith(out);
+        if (res && (res.status === 201 || res.status === 409)) {
+            form.replaceWith(out);
+            return;
+        }
+        send.disabled = false;             // keep what they wrote
     });
     form.appendChild(send);
+    form.appendChild(out);
     return form;
 }
 
@@ -1702,6 +1717,8 @@ function _buildMemberModerationControls(data, member) {
                 });
             }
             blockBtn.textContent = nowBlocked ? 'Unblock' : 'Block';
+            blockBtn.setAttribute('aria-label',
+                (nowBlocked ? 'Unblock ' : 'Block ') + (member.name || 'this member'));
             // The thread changes as soon as a block lands, so reload it.
             if (data && data.id) _loadTeamMessages(data.id);
         }
@@ -1959,6 +1976,9 @@ function _buildLeaveTeamRow(data) {
     leaveBtn.textContent = 'Leave Team';
     function reset() {
         pending = false;
+        // The next attempt asks from the start. Keeping "Nobody" chosen meant
+        // the retry said "hand over" while sending no_owner.
+        if (picker) picker.select.value = '';
         leaveBtn.disabled = false;
         leaveBtn.textContent = 'Leave Team';
         leaveBtn.classList.remove('is-confirming');
@@ -1976,9 +1996,6 @@ function _buildLeaveTeamRow(data) {
             } else if (deletesTeam) {
                 // Owner decision #6 (2026-11-14), corrected for review D-R5-1:
                 // true even when a review or legal hold keeps the team for a
-        // The next attempt asks from the start. Keeping "Nobody" chosen meant
-        // the retry said "hand over" while sending no_owner.
-        if (picker) picker.select.value = '';
                 // while, and shown to everybody, so it reveals no report.
                 leaveBtn.textContent = 'Tap again to delete '
                     + (data.name || 'this team') + ' and leave';
@@ -2444,11 +2461,25 @@ async function openChallengePicker(teamId) {
 }
 
 async function _sendChallenge(teamId, presetKey, targetUserId, overlay) {
+    if (overlay._sending) return;          // a tap on another one while this sends
+    overlay._sending = true;
+    var old = overlay.querySelector('.tchallenge-send-error');
+    if (old) old.remove();
     var body = { preset_key: presetKey };
     if (targetUserId) body.target_user_id = targetUserId;
     var result = await api('/api/teams/' + teamId + '/challenges', 'POST', body);
+    overlay._sending = false;
+    if (!result || result.status !== 201) {
+        if (!result) { overlay.remove(); return; }
+        [].forEach.call(overlay.querySelectorAll('.tchallenge-preset'), function (b) { b.disabled = false; });
+        var problem = document.createElement('p');
+        problem.className = 'team-msg-send-error tchallenge-send-error';
+        problem.setAttribute('role', 'alert');
+        problem.textContent = (result.data && result.data.message) || 'That did not send. Try again in a moment.';
+        (overlay.querySelector('.tchallenge-picker') || overlay).appendChild(problem);
+        return;
+    }
     overlay.remove();
-    if (!result || result.status !== 201) return;
     var empty = _teamPanelThread && _teamPanelThread.querySelector('.team-panel-empty');
     if (empty) empty.remove();
     if (_teamPanelTeamId === teamId) _appendTeamMsg(result.data);
@@ -2763,6 +2794,7 @@ async function _sendTeamMessage(body) {
         var errEl = document.createElement('p');
         errEl.className = 'team-msg-send-error';
         errEl.textContent = "Couldn't send — try again.";
+        if (!_teamPanelInput.value) _teamPanelInput.value = body;
         _teamPanelThread.appendChild(errEl);
         _teamPanelThread.scrollTop = _teamPanelThread.scrollHeight;
         return;
@@ -2873,10 +2905,12 @@ function openDeleteAccount() {
         err.textContent = '';
         if (!pw.value) { err.textContent = 'Enter your password to confirm.'; return; }
         go.disabled = true;
+        cancel.disabled = true;            // too late to keep it: do not say otherwise
         go.textContent = 'Deleting…';
 
         var result = await api('/api/me', 'DELETE', { password: pw.value });
         go.disabled = false;
+        cancel.disabled = false;
         go.textContent = 'Delete everything';
 
         if (result && result.status === 200) {
@@ -3391,6 +3425,7 @@ function _buildPhotoComposer(teamId, objectUrl, solo) {
             }
 
             chip.addEventListener('click', function () {
+                if (f.key !== _pendingFilterKey) _pendingFilterKey = null;
                 if (f.unlocked) {
                     _composerFilterKey = f.key;
                     note.textContent = f.blurb;
@@ -3473,6 +3508,7 @@ function _closePhotoComposer() {
         _composerOverlay = null;
     }
     _composerImage = null;
+    _pendingFilterKey = null;      // the next tap on a priced filter asks again
     document.body.style.overflow = _teamPanelOverlay && _teamPanelOverlay.classList.contains('open')
         ? 'hidden' : '';
 }
@@ -3502,6 +3538,8 @@ function _savePhotoLocally(canvas, sendBtn, objectUrl) {
 
 
 async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
+    var overlay = _composerOverlay;
+    function closeMine() { if (_composerOverlay === overlay) _closePhotoComposer(); }
     sendBtn.disabled = true;
     sendBtn.textContent = 'Sending…';
 
@@ -3541,8 +3579,6 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
         var problem = await resp.json().catch(function () { return {}; });
         sendBtn.disabled = false;
         sendBtn.textContent = 'Send to team';
-    var overlay = _composerOverlay;
-    function closeMine() { if (_composerOverlay === overlay) _closePhotoComposer(); }
         var msg = problem.message
             || (problem.error === 'team_photo_quota_reached' ? "This team's album is full." : null)
             || (resp.status === 429 ? "That's a lot of photos at once — try again in a minute." : null)
@@ -4596,8 +4632,12 @@ async function openMemoryBook() {
     document.body.style.overflow = 'hidden';
     _applyRickieExpression();
 
+    // Nothing to page through until this account's own book has arrived.
+    _mbData = null;
+    _mbPageIndex = 0;
     var result = await api('/api/memory-book');
-    if (!result || result.status !== 200) {
+    if (!result) return;      // signed out meanwhile: the reset closed the book
+    if (result.status !== 200) {
         document.getElementById('mb-page-content').innerHTML = _rickieOff()
             ? '<p class="mb-empty">Couldn\'t open the pages — try again in a moment.</p>'
             : '<p class="mb-empty">🦝 Rickie couldn\'t quite find the pages — try again in a moment.</p>';
@@ -4624,7 +4664,13 @@ function fireEvent(name) {
 
 // ── API wrapper ───────────────────────────────────────────────────────────────
 
+// Goes up each time the signed-in account changes on this page. A reply to a
+// request made for the previous account is dropped, never shown to, or acted
+// on for, the next one.
+var _accountEpoch = 0;
+
 async function api(path, method, body) {
+    var epoch = _accountEpoch;
     method = method || 'GET';
     var token = localStorage.getItem('streakfit_token');
     // R-2: an account screen whose token is gone (dropped in another tab) on
@@ -4635,16 +4681,15 @@ async function api(path, method, body) {
 
     var opts = { method: method, headers: headers };
     if (body) opts.body = JSON.stringify(body);
-    // Nothing to page through until this account's own book has arrived.
-    _mbData = null;
-    _mbPageIndex = 0;
 
     var res;
     try {
         res = await fetch(path, opts);
     } catch (err) {
+        if (epoch !== _accountEpoch) return null;
         return { status: 0, data: { error: 'Network error. Check your connection.' } };
     }
+    if (epoch !== _accountEpoch) return null;
 
     // Authenticated request received 401 — token has expired
     //
@@ -4667,13 +4712,7 @@ async function api(path, method, body) {
     // nothing catches it — the try above only wraps the fetch itself — and the
     // caller gets an unhandled rejection. That is the same failure shape as
     // the Side Quest regression: a button that silently does nothing.
-// Goes up each time the signed-in account changes on this page. A reply to a
-// request made for the previous account is dropped, never shown to, or acted
-// on for, the next one.
-var _accountEpoch = 0;
-
     var data;
-    var epoch = _accountEpoch;
     try {
         data = await res.json();
     } catch (err) {
@@ -4689,10 +4728,8 @@ var _accountEpoch = 0;
         if (data.error === 'account_locked') openLockedAccount(data.message);
         else if (data.error === 'capability_denied' && data.age_required) openAgeQuestion();
     }
-        if (epoch !== _accountEpoch) return null;
     return { status: res.status, data: data };
 }
-    if (epoch !== _accountEpoch) return null;
 
 // ── View helpers ──────────────────────────────────────────────────────────────
 
@@ -5079,6 +5116,7 @@ async function handleRegister(event) {
 // asserts the list is complete rather than that these particular names are
 // cleared, so a new global with no reset fails it.
 function _resetAccountState() {
+    _accountEpoch++;
     currentUser = null;
     blockedUserIds = [];
     document.body.classList.remove('rickie-off');
@@ -5101,6 +5139,9 @@ function _resetAccountState() {
     _lastRickieLineByPool = {};
 
     // Team panel: roster, creator powers, and the painted thread.
+    // Closed and emptied: after an expiry it stayed open over Log In.
+    closeTeamPanel();
+    if (_teamPanelOverlay) _teamPanelOverlay.innerHTML = '';
     _teamPanelIsCreator = false;
     _teamPanelChatPane = null;
     _teamPanelMembers = [];
@@ -5108,57 +5149,13 @@ function _resetAccountState() {
 
     // Photo composer: which filters are unlocked is bought with acorns, so it
     // is as account-specific as the acorns are.
+    _closePhotoComposer();
     _photoFilters = [];
     _composerImage = null;
     _composerOverlay = null;
     _overlayImageCache = {};
     _pendingFilterKey = null;
 
-    // Pending UI timers, so nothing from the old session fires into the new.
-    if (_displayNameSavedTimer) { clearTimeout(_displayNameSavedTimer); _displayNameSavedTimer = null; }
-    if (_rickieReactionHideTimer) { clearTimeout(_rickieReactionHideTimer); _rickieReactionHideTimer = null; }
-    if (_rickieReactionRemoveTimer) { clearTimeout(_rickieReactionRemoveTimer); _rickieReactionRemoveTimer = null; }
-    _rickieToastQueue = [];
-    _accountEpoch++;
-    // With its timers cleared, a toast on screen would never hide, and the
-    // player would believe it was still busy and play nothing again. Leaving
-    // guest mode mid-toast did exactly that (RC-B1 W1 review); so would
-    // logging out mid-toast.
-    _rickieToastPlaying = false;
-    var toastEl = document.getElementById('rickie-reaction');
-    if (toastEl) { toastEl.hidden = true; toastEl.classList.remove('leaving', 'celebrate'); }
-}
-
-
-function handleLogout() {
-    _resetAccountState();
-    localStorage.removeItem('streakfit_token');
-    _markAdultHere(false);
-    clearErrors();
-    showTab('login');
-    showView('auth');
-}
-
-// ── Dashboard ─────────────────────────────────────────────────────────────────
-
-async function loadDashboard() {
-    // Closed and emptied: after an expiry it stayed open over Log In.
-    closeTeamPanel();
-    if (_teamPanelOverlay) _teamPanelOverlay.innerHTML = '';
-    await loadUserPreferences();
-    if (currentUser && currentUser.account_locked) {
-        openLockedAccount(currentUser.account_locked_message);
-        return;
-    }
-    if (currentUser && currentUser.age_required) openAgeQuestion();
-    await loadDailyExercises();
-    await loadChallenges();
-    checkRetentionPrompts();
-    await loadTeams();
-}
-
-async function loadUserPreferences() {
-    var result = await api('/api/me');
     // Memory Book: the last person's history was one tap on › away for the
     // next person to sign in (audit 2026-12-22).
     closeMemoryBook();
@@ -5184,6 +5181,47 @@ async function loadUserPreferences() {
     var modBtn = document.getElementById('btn-moderation-decisions');
     if (modBtn) modBtn.setAttribute('aria-expanded', 'false');
 
+    // Pending UI timers, so nothing from the old session fires into the new.
+    if (_displayNameSavedTimer) { clearTimeout(_displayNameSavedTimer); _displayNameSavedTimer = null; }
+    if (_rickieReactionHideTimer) { clearTimeout(_rickieReactionHideTimer); _rickieReactionHideTimer = null; }
+    if (_rickieReactionRemoveTimer) { clearTimeout(_rickieReactionRemoveTimer); _rickieReactionRemoveTimer = null; }
+    _rickieToastQueue = [];
+    // With its timers cleared, a toast on screen would never hide, and the
+    // player would believe it was still busy and play nothing again. Leaving
+    // guest mode mid-toast did exactly that (RC-B1 W1 review); so would
+    // logging out mid-toast.
+    _rickieToastPlaying = false;
+    var toastEl = document.getElementById('rickie-reaction');
+    if (toastEl) { toastEl.hidden = true; toastEl.classList.remove('leaving', 'celebrate'); }
+}
+
+
+function handleLogout() {
+    _resetAccountState();
+    localStorage.removeItem('streakfit_token');
+    _markAdultHere(false);
+    clearErrors();
+    showTab('login');
+    showView('auth');
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+
+async function loadDashboard() {
+    await loadUserPreferences();
+    if (currentUser && currentUser.account_locked) {
+        openLockedAccount(currentUser.account_locked_message);
+        return;
+    }
+    if (currentUser && currentUser.age_required) openAgeQuestion();
+    await loadDailyExercises();
+    await loadChallenges();
+    checkRetentionPrompts();
+    await loadTeams();
+}
+
+async function loadUserPreferences() {
+    var result = await api('/api/me');
     if (!result || result.status !== 200) return;
     currentUser = result.data;
     refreshModerationVisibility();
@@ -8608,7 +8646,9 @@ function openLockedAccount(message) {
     [[AGE_COPY.useKids, useKids, 'btn-primary age-use-kids'],
      [AGE_COPY.download, handleExportData, 'btn-secondary'],
      [AGE_COPY.deleteAcct, openDeleteAccount, 'danger-confirm'],
-     [AGE_COPY.logout, function () { parts.overlay.remove(); handleLogout(); }, 'btn-secondary']
+     // Flagged like "Use Kids mode": logging out must not lead back to a
+     // sign-up form that takes a different birthday.
+     [AGE_COPY.logout, function () { parts.overlay.remove(); _flagDeviceUnder13(); handleLogout(); }, 'btn-secondary']
     ].forEach(function (spec) {
         var b = document.createElement('button');
         b.type = 'button';
@@ -9474,6 +9514,8 @@ function _submitCoachMessage() {
 }
 
 async function _sendCoachMessage(message, context) {
+    if (_coachInput.disabled) return;      // one question at a time
+    var thread = _coachThread;
     _coachInput.disabled   = true;
     _coachSendBtn.disabled = true;
 
@@ -9488,6 +9530,7 @@ async function _sendCoachMessage(message, context) {
     var historyToSend = _coachHistory.slice(-8);
     var result = await api('/api/coach', 'POST', { message: message, context: context, history: historyToSend });
 
+    if (_coachThread !== thread) return;   // signed out while waiting
     _coachThread.removeChild(loadingEl);
     _coachInput.disabled   = false;
     _coachSendBtn.disabled = false;
@@ -9533,7 +9576,6 @@ async function _sendCoachMessage(message, context) {
     _coachInput.focus();
 }
 
-    if (_coachThread !== thread) return;   // signed out while waiting
 function _appendCoachMsg(role, text) {
     var wrap = document.createElement('div');
     wrap.className = 'coach-msg coach-msg-' + role;
