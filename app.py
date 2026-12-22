@@ -14930,12 +14930,18 @@ _WORKER_STARTED_AT = None
 
 
 def _notice_backoff_minutes(notice):
-    """How long to wait before the next attempt. Bounded, never infinite."""
+    """How long to wait before the next attempt. Bounded, never infinite.
+
+    The kind's ceiling applies to EVERY attempt. It used to apply only once
+    the table ran out, so an urgent alert waited 60 and then 240 minutes at
+    its fifth and sixth tries (audit 2026-12-22).
+    """
+    ceiling = (_NOTIFY_URGENT_MAX_INTERVAL_M if notice.kind == 'urgent_filed'
+               else _NOTIFY_ORDINARY_MAX_INTERVAL_M)
     attempts = notice.attempts or 0
     if attempts < len(_NOTIFY_BACKOFF_MINUTES):
-        return _NOTIFY_BACKOFF_MINUTES[attempts]
-    return (_NOTIFY_URGENT_MAX_INTERVAL_M if notice.kind == 'urgent_filed'
-            else _NOTIFY_ORDINARY_MAX_INTERVAL_M)
+        return min(_NOTIFY_BACKOFF_MINUTES[attempts], ceiling)
+    return ceiling
 
 
 def _notice_is_due(notice, now):
