@@ -101,6 +101,12 @@ ACCOUNT_SCOPED = [
     '_dayLeftMs',
     '_dayRefreshBackoff',
     '_dayRefreshNotBefore',
+    # Audit 2026-12-22: these outlived the account they belonged to.
+    '_mbData',
+    '_mbPageIndex',
+    '_coachPanel',
+    '_coachThread',
+    '_coachHistory',
 ]
 
 

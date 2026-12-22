@@ -3538,17 +3538,19 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
         var problem = await resp.json().catch(function () { return {}; });
         sendBtn.disabled = false;
         sendBtn.textContent = 'Send to team';
+    var overlay = _composerOverlay;
+    function closeMine() { if (_composerOverlay === overlay) _closePhotoComposer(); }
         var msg = problem.message
             || (problem.error === 'team_photo_quota_reached' ? "This team's album is full." : null)
             || (resp.status === 429 ? "That's a lot of photos at once — try again in a minute." : null)
             || "Couldn't send that photo — try again.";
         alertlessPhotoError(msg);
-        _closePhotoComposer();
+        closeMine();
         return;
     }
 
     var message = await resp.json();
-    _closePhotoComposer();
+    closeMine();
 
     var empty = _teamPanelThread && _teamPanelThread.querySelector('.team-panel-empty');
     if (empty) empty.remove();
@@ -4630,6 +4632,9 @@ async function api(path, method, body) {
 
     var opts = { method: method, headers: headers };
     if (body) opts.body = JSON.stringify(body);
+    // Nothing to page through until this account's own book has arrived.
+    _mbData = null;
+    _mbPageIndex = 0;
 
     var res;
     try {
@@ -4659,7 +4664,13 @@ async function api(path, method, body) {
     // nothing catches it — the try above only wraps the fetch itself — and the
     // caller gets an unhandled rejection. That is the same failure shape as
     // the Side Quest regression: a button that silently does nothing.
+// Goes up each time the signed-in account changes on this page. A reply to a
+// request made for the previous account is dropped, never shown to, or acted
+// on for, the next one.
+var _accountEpoch = 0;
+
     var data;
+    var epoch = _accountEpoch;
     try {
         data = await res.json();
     } catch (err) {
@@ -4675,8 +4686,10 @@ async function api(path, method, body) {
         if (data.error === 'account_locked') openLockedAccount(data.message);
         else if (data.error === 'capability_denied' && data.age_required) openAgeQuestion();
     }
+        if (epoch !== _accountEpoch) return null;
     return { status: res.status, data: data };
 }
+    if (epoch !== _accountEpoch) return null;
 
 // ── View helpers ──────────────────────────────────────────────────────────────
 
@@ -5103,6 +5116,7 @@ function _resetAccountState() {
     if (_rickieReactionHideTimer) { clearTimeout(_rickieReactionHideTimer); _rickieReactionHideTimer = null; }
     if (_rickieReactionRemoveTimer) { clearTimeout(_rickieReactionRemoveTimer); _rickieReactionRemoveTimer = null; }
     _rickieToastQueue = [];
+    _accountEpoch++;
     // With its timers cleared, a toast on screen would never hide, and the
     // player would believe it was still busy and play nothing again. Leaving
     // guest mode mid-toast did exactly that (RC-B1 W1 review); so would
@@ -5125,6 +5139,9 @@ function handleLogout() {
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
 async function loadDashboard() {
+    // Closed and emptied: after an expiry it stayed open over Log In.
+    closeTeamPanel();
+    if (_teamPanelOverlay) _teamPanelOverlay.innerHTML = '';
     await loadUserPreferences();
     if (currentUser && currentUser.account_locked) {
         openLockedAccount(currentUser.account_locked_message);
@@ -5139,6 +5156,31 @@ async function loadDashboard() {
 
 async function loadUserPreferences() {
     var result = await api('/api/me');
+    // Memory Book: the last person's history was one tap on › away for the
+    // next person to sign in (audit 2026-12-22).
+    closeMemoryBook();
+    _mbData = null;
+    _mbPageIndex = 0;
+    if (_mbOverlay) document.getElementById('mb-page-content').innerHTML = '';
+
+    // The conversation with Rickie, on the page and in the history sent with
+    // the next question.
+    if (_coachPanel) _coachPanel.remove();
+    _coachPanel = null;
+    _coachThread = null;
+    _coachInput = null;
+    _coachSendBtn = null;
+    _coachHistory = [];
+    _coachSession = null;
+    _coachLateAskedAt = 0;
+    _coachOpenerShown = false;
+
+    // Decisions and appeals about the last account.
+    var modPanel = document.getElementById('moderation-panel');
+    if (modPanel) { modPanel.hidden = true; modPanel.innerHTML = ''; }
+    var modBtn = document.getElementById('btn-moderation-decisions');
+    if (modBtn) modBtn.setAttribute('aria-expanded', 'false');
+
     if (!result || result.status !== 200) return;
     currentUser = result.data;
     refreshModerationVisibility();
@@ -9488,6 +9530,7 @@ async function _sendCoachMessage(message, context) {
     _coachInput.focus();
 }
 
+    if (_coachThread !== thread) return;   // signed out while waiting
 function _appendCoachMsg(role, text) {
     var wrap = document.createElement('div');
     wrap.className = 'coach-msg coach-msg-' + role;
