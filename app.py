@@ -12274,7 +12274,9 @@ def create_report():
             db.select(UserRestriction).where(
                 UserRestriction.user_id == user_id,
                 UserRestriction.kind == 'reporting_restricted',
-                UserRestriction.lifted_at.is_(None))
+                UserRestriction.lifted_at.is_(None),
+                db.or_(UserRestriction.expires_at.is_(None),
+                       UserRestriction.expires_at > datetime.utcnow()))
         ).scalars().first()
         if restricted is not None:
             return jsonify({
@@ -12777,10 +12779,10 @@ def admin_photo_evidence(public_id):
     if row.expires_at <= datetime.utcnow() and not report.legal_hold:
         # Past its retention window but not yet swept. Refuse rather than
         # serve: the sweep's timing must not decide whether a promise holds.
-        audit('purged')
-        return jsonify({"error": "evidence_unavailable", "reason": "expired"}), 404
         # A legal hold suspends that window (policy, decision 6), so held
         # evidence stays readable: keeping it unopenable served nobody.
+        audit('purged')
+        return jsonify({"error": "evidence_unavailable", "reason": "expired"}), 404
 
     cipher, _key_id = _evidence_cipher()
     if cipher is None:
@@ -12975,7 +12977,7 @@ def admin_report_action(public_id):
         if _social_suspension_for(target_user_id) is None:
             db.session.add(UserRestriction(
                 user_id=target_user_id, kind='social_suspended',
-                reason=report.category))
+                reason=report.category, created_at=now))
         report.status = 'closed'
         report.disposition = 'user_suspended'
         report.reviewed_at = now
@@ -13043,7 +13045,7 @@ def admin_report_action(public_id):
         if existing is None:
             db.session.add(UserRestriction(
                 user_id=target_user_id, kind='reporting_restricted',
-                reason='reviewed_abuse'))
+                reason='reviewed_abuse', created_at=now))
         report.status = 'closed'
         report.disposition = 'reporting_restricted'
         report.reviewed_at = now
@@ -13066,7 +13068,7 @@ def admin_report_action(public_id):
         report_id=report.id, actor='operator', action=action,
         target_user_id=target_user_id, team_id=team_id,
         subject_type=report.subject_type, subject_ref=report.subject_ref,
-        note=note))
+        note=note, created_at=now))
     db.session.commit()
 
     return jsonify({
@@ -13210,6 +13212,45 @@ def admin_list_appeals():
     } for a in rows]), 200
 
 
+# A restriction and the decision that made it are written in one transaction.
+# Since 2026-12-22 they carry the same timestamp; before that each took its own
+# a moment apart, in either order. Nobody lifts and re-applies a suspension
+# inside this window, so within it they are the same event.
+_RESTRICTION_STAMP_SLACK = timedelta(seconds=5)
+
+_RESTRICTION_KIND_OF_ACTION = {'suspend_social': 'social_suspended',
+                               'restrict_reporting': 'reporting_restricted'}
+
+
+def _live_restrictions_like(action):
+    """The person's unlifted restrictions of the kind `action` produces."""
+    return db.session.execute(
+        db.select(UserRestriction).where(
+            UserRestriction.user_id == action.target_user_id,
+            UserRestriction.kind == _RESTRICTION_KIND_OF_ACTION[action.action],
+            UserRestriction.lifted_at.is_(None))
+    ).scalars().all()
+
+
+def _another_decision_needs(restriction, action):
+    """Does a different standing decision also rely on this restriction?
+
+    A second suspension of somebody already suspended adds a decision but no
+    second row, so one row can carry several. A decision stands until its own
+    appeal is overturned. Overturning used to lift every live restriction of
+    the kind, undoing decisions nobody had looked at again (audit 2026-12-22).
+    """
+    overturned = db.select(Appeal.action_id).where(Appeal.outcome == 'overturned')
+    return db.session.execute(
+        db.select(ModerationAction.id).where(
+            ModerationAction.id != action.id,
+            ModerationAction.action == action.action,
+            ModerationAction.target_user_id == action.target_user_id,
+            ModerationAction.created_at >= restriction.created_at - _RESTRICTION_STAMP_SLACK,
+            ModerationAction.id.notin_(overturned)).limit(1)
+    ).first() is not None
+
+
 @app.route('/api/admin/appeals/<string:public_id>/decide', methods=['POST'])
 @_admin_secret_failures
 @_moderation_write_limit
@@ -13237,9 +13278,7 @@ def admin_decide_appeal(public_id):
                                  "can no longer be decided.",
                         "code": "appeal_withdrawn"}), 409
     # One decision per appeal (known issue K2, 2026-10-03). Deciding a closed
-    # appeal again is not harmless: "overturned" lifts EVERY active restriction
-    # of the action's kind, so re-deciding an old appeal would quietly lift a
-    # newer suspension made after it, while the trail recorded a second,
+    # appeal again is not harmless: the trail would record a second,
     # contradictory outcome. Checked under the row lock taken above, so two
     # operators deciding at once get one decision and one refusal.
     if appeal.status != 'open':
@@ -13253,17 +13292,16 @@ def admin_decide_appeal(public_id):
     now = datetime.utcnow()
     action = db.session.get(ModerationAction, appeal.action_id)
 
+    still_restricted = False
     if outcome == 'overturned':
         if action.action in ('suspend_social', 'restrict_reporting'):
-            kind = ('social_suspended' if action.action == 'suspend_social'
-                    else 'reporting_restricted')
-            for r in db.session.execute(
-                db.select(UserRestriction).where(
-                    UserRestriction.user_id == appeal.user_id,
-                    UserRestriction.kind == kind,
-                    UserRestriction.lifted_at.is_(None))
-            ).scalars().all():
-                r.lifted_at = now
+            for r in _live_restrictions_like(action):
+                if _another_decision_needs(r, action):
+                    still_restricted = True
+                elif r.created_at <= action.created_at + _RESTRICTION_STAMP_SLACK:
+                    r.lifted_at = now
+                else:
+                    still_restricted = True     # made later, for something else
         elif action.action == 'restrict_content' and action.report_id:
             for r in db.session.execute(
                 db.select(ContentRestriction).where(
@@ -13284,7 +13322,9 @@ def admin_decide_appeal(public_id):
         action='appeal_' + outcome, target_user_id=appeal.user_id,
         team_id=action.team_id, note=note))
     db.session.commit()
-    return jsonify({"appeal_id": appeal.public_id, "outcome": outcome}), 200
+    return jsonify({"appeal_id": appeal.public_id, "outcome": outcome,
+                    # True when another decision still restricts this person.
+                    "still_restricted": still_restricted}), 200
 
 
 # --- Coach v1 ---
