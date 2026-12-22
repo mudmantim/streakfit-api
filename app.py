@@ -9993,11 +9993,22 @@ _JOIN_PENDING_BODY = {
 }
 
 
+def _drop_join_request(team_id, user_id):
+    """Forget this person's waiting request for this team, if there is one."""
+    db.session.execute(db.delete(TeamJoinRequest).where(
+        TeamJoinRequest.team_id == team_id, TeamJoinRequest.user_id == user_id))
+
+
 def _admit_member(team_id, user_id):
     """Add the membership and its announcements (caller holds the locks and
     commits). Only reached through _lock_open_team: nobody joins an empty
     team, which _lock_open_team relies on (it reads "empty" before taking
-    the lock)."""
+    the lock).
+
+    Any request they had waiting is answered by this. Joining directly used to
+    leave it behind, and approving it after they had left put them back in
+    without their asking (audit 2026-12-22)."""
+    _drop_join_request(team_id, user_id)
     db.session.add(TeamMembership(team_id=team_id, user_id=user_id))
     create_team_moment(team_id, 'member_joined', subject_user_id=user_id)
     create_rickie_team_message(team_id, 'member_joined')
@@ -10128,7 +10139,16 @@ def decide_join_request(team_id, request_id):
     suspended = _require_social_privileges(user_id)
     if suspended:
         return suspended
-    req = db.session.get(TeamJoinRequest, request_id)
+    # Read it AGAIN from the database, now that the locks are held: while this
+    # waited, the same request may have been declined in another tab, or
+    # cancelled by a new code. session.get() would hand back the copy loaded
+    # above without asking, and the person was then let in (audit 2026-12-22).
+    req = db.session.execute(
+        db.select(TeamJoinRequest).where(TeamJoinRequest.id == request_id,
+                                         TeamJoinRequest.team_id == team_id,
+                                         TeamJoinRequest.user_id == requester_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if req is None:
         abort(404)
     db.session.delete(req)
@@ -10329,6 +10349,9 @@ def leave_team(team_id):
                 _stage_team_owner_change(team, None, "owner_left_kept")
 
     db.session.delete(membership)
+    # Leaving is a no to any request of theirs still lying around (rows from
+    # before _admit_member cleared them).
+    _drop_join_request(team_id, user_id)
     create_team_moment(team_id, 'member_left', subject_user_id=user_id)
     db.session.commit()
 
