@@ -8357,14 +8357,38 @@ PHOTO_CAPTION_MAX = 140
 # approach this; an abusive account hits a clear wall instead of a bill.
 PHOTO_TEAM_QUOTA_BYTES = 150 * 1024 * 1024      # 150 MB of live photos per team
 
-# JPEG markers that carry no pixel data. APP1 is EXIF (GPS, timestamps, device,
-# and on some phones a thumbnail of the ORIGINAL unfiltered frame), APP2 is ICC,
-# APP13 is Photoshop/IPTC, and COM is a free-text comment. All go.
-_JPEG_DROP_MARKERS = set(range(0xE0, 0xF0)) | {0xFE}
 # Start-of-frame markers carry the dimensions. DHT/JPG/DAC are not SOF despite
 # sitting in the same numeric range.
 _JPEG_SOF_MARKERS = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+# The only segments kept: what a decoder needs to draw the picture. SOFn, DHT,
+# DAC, SOS, DQT, DNL, DRI, DHP, EXP. Everything else goes: APP1 is EXIF (GPS,
+# timestamps, device, and on some phones a thumbnail of the ORIGINAL unfiltered
+# frame), APP2 is ICC or further pictures, APP13 is Photoshop/IPTC, COM is free
+# text, and a reserved marker can only be carrying something that is not image.
+_JPEG_KEEP_MARKERS = _JPEG_SOF_MARKERS | {0xC4, 0xCC, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}
+
+
+def _jpeg_scan_end(raw, i):
+    """Index of the first real marker at or after `i`, inside scan data.
+
+    Within a scan, FF 00 is a data byte and FF D0-D7 are restart markers that
+    belong to it; any other FF xx ends it. A trailing lone FF, or a run of FF
+    fill, is not scan data either. len(raw) when the file just stops."""
+    n = len(raw)
+    while True:
+        i = raw.find(b"\xff", i)
+        if i == -1:
+            return n
+        j = i
+        while j < n and raw[j] == 0xFF:
+            j += 1
+        if j >= n:
+            return i
+        if raw[j] == 0x00 or 0xD0 <= raw[j] <= 0xD7:
+            i = j + 1
+            continue
+        return i
 
 
 class PhotoRejected(Exception):
@@ -8374,10 +8398,14 @@ class PhotoRejected(Exception):
 def sanitize_jpeg(raw):
     """Validate a JPEG and return (clean_bytes, width, height).
 
-    Rebuilds the file: every segment is re-emitted except the metadata ones, so
-    anything the parser does not understand cannot survive by being copied
-    verbatim. Raises PhotoRejected on anything that is not a decodable JPEG --
-    including a file that merely starts with the right two bytes.
+    Rebuilds the file from the segments a decoder needs (_JPEG_KEEP_MARKERS),
+    all the way through every scan to the FIRST end-of-image, so nothing else
+    can survive by being copied verbatim. It used to stop parsing at the first
+    scan and copy the rest up to the last FF D9, which kept EXIF between the
+    scans of a progressive photo and whole extra photos appended by the camera
+    (audit 2026-12-22). Raises PhotoRejected on anything that is not a
+    decodable JPEG -- including a file that merely starts with the right two
+    bytes.
     """
     if len(raw) < 4:
         raise PhotoRejected("that file is too small to be a photo")
@@ -8386,6 +8414,7 @@ def sanitize_jpeg(raw):
 
     out = bytearray(b"\xff\xd8")
     width = height = None
+    ended = in_scan = False
     i = 2
     n = len(raw)
 
@@ -8396,12 +8425,14 @@ def sanitize_jpeg(raw):
         while i < n and raw[i] == 0xFF:
             i += 1
         if i >= n:
+            if in_scan:
+                break                           # cut off in the picture data
             raise PhotoRejected("that image ends unexpectedly")
         marker = raw[i]
         i += 1
 
-        if marker == 0xD9:                      # EOI
-            out += b"\xff\xd9"
+        if marker == 0xD9:                      # EOI: whatever follows is not this picture
+            ended = True
             break
         if 0xD0 <= marker <= 0xD7:              # RSTn: standalone, no length
             out += bytes((0xFF, marker))
@@ -8420,16 +8451,19 @@ def sanitize_jpeg(raw):
             height = (payload[1] << 8) | payload[2]
             width = (payload[3] << 8) | payload[4]
 
-        if marker not in _JPEG_DROP_MARKERS:
+        if marker in _JPEG_KEEP_MARKERS:
             out += bytes((0xFF, marker, raw[i], raw[i + 1])) + payload
 
         i += seg_len
 
-        if marker == 0xDA:                      # SOS: entropy data runs to EOI
-            rest = raw[i:]
-            end = rest.rfind(b"\xff\xd9")
-            out += rest[:end + 2] if end != -1 else rest + b"\xff\xd9"
-            break
+        if marker == 0xDA:                      # SOS: entropy data follows it
+            in_scan = True
+            end = _jpeg_scan_end(raw, i)
+            out += raw[i:end]
+            i = end
+
+    if ended or in_scan:                        # a cut-off photo is closed
+        out += b"\xff\xd9"
 
     if width is None or height is None:
         raise PhotoRejected("that file isn't a readable photo")
