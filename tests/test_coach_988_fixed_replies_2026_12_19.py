@@ -16,8 +16,9 @@ def test_topic_replies_carry_the_exact_crisis_line():
         assert appmod.COACH_CRISIS_LINE in appmod._COACH_PRECHECK_REPLIES[kind]
 
 
-def test_off_topic_reply_unchanged_no_988():
-    assert "988" not in appmod._COACH_PRECHECK_REPLIES["off_topic"]
+def test_off_topic_reply_carries_988_too():
+    # Changed 2026-12-22: "homework" beside a missed crisis got no 988 line.
+    assert appmod.COACH_CRISIS_LINE in appmod._COACH_PRECHECK_REPLIES["off_topic"]
 
 
 @pytest.mark.parametrize("msg", [

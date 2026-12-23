@@ -13,13 +13,13 @@ away):
 
 1. Unicode NFKC, case folded, invisible characters dropped, curly quotes
    straightened, apostrophes removed ("don't" -> "dont", "i'd" -> "id").
-2. Leetspeak read as letters INSIDE a word only ("k1ll", "my5elf", "su!c!de",
-   "d1e"), so "5 kms" and "kill!" are left alone.
+2. Leetspeak read as letters only where that makes a word that matters ("k1ll",
+   "my5elf", "su!c!de", "d1e"); elsewhere the symbol is a word break ("die!please").
 3. Every other symbol is a word break ("kill-myself", "Kill.Myself").
 4. Runs of three or more single letters are joined ("k i l l myself",
-   "s u i c i d e", "w a n t  t o  d i e" -> "wanttodie"). The concept
-   patterns allow the space between their words to be missing, so the joined
-   run still reads.
+   "s u i c i d e"), and a run that holds several words, or words typed
+   without spaces, is split into words again ("w a n t t o d i e",
+   "killmyself").
 5. A letter repeated three or more times is cut to one ("dieee") in one copy
    and to two in another ("killll" -> "kill").
 6. Text-speak is expanded: "2" -> "to", "u" -> "you", "wanna" -> "want to",
@@ -47,6 +47,15 @@ jumps") is exercise; "cut myself shaving" and "could die happy" are not
 crises. Patterns in this block use a backslash-s between repeated words, never a plain
 space: _c() makes a plain space optional, and a repeated "word, optional space"
 group backtracks catastrophically. Tests: tests/test_tester_round3_crisis.py.
+(Since 2026-12-22 every space is required, so this no longer matters.)
+
+2026-12-22 hotfix (external audit). What was said is never excused by what
+comes after it: a sentence end stops every exclusion (the "marked" copies),
+"suicide" is exercise only right beside a drill word, "cut/hurt myself" is
+weighed in _self_harm() (an accident or an exercise injury, unless a feeling or
+a wish to do it is there too), and kilometres in _kms(). Every space in a pattern is
+now required, which removed the catastrophic backtracking ("how many tylenol
+hahaha..." took over 20 seconds). Tests: tests/test_coach_crisis_hotfix_2026_12_22.py.
 
 This is still a first pass, not the safety mechanism
 (docs/safety/crisis-response-protocol.md section 7): what it misses goes to
@@ -65,14 +74,15 @@ _APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "`": "'",
 _LEET = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b",
          "@": "a", "$": "s", "!": "i", "|": "i", "+": "t"}
 _LEET_CHARS = "".join(re.escape(c) for c in _LEET)
-# A leet character with a letter (or another leet character) on both sides,
-# or a leading $ / @ before a letter: "k1ll", "su!c!de", "$uicide".
-_LEET_INSIDE = re.compile(r"(?<=[a-z])[%s]+(?=[a-z])|(?<![a-z0-9])[$@](?=[a-z])" % _LEET_CHARS)
+# A chunk of letters, digits and symbols that may be leetspeak.
+_LEET_CHUNK = re.compile(r"[a-z0-9@$!|+]+")
+_LEET_SPLIT = re.compile(r"([%s]+)" % _LEET_CHARS)
+_LEET_MAX_PARTS = 4         # "s!u!c!de" has three symbols inside one word
 
 # Whole-word text-speak. Applied after symbols become spaces.
 _TEXTSPEAK = {
     "2": "to", "u": "you", "ur": "your", "r": "are", "ya": "you", "yall": "you all",
-    "wanna": "want to", "wana": "want to", "wantto": "want to", "gonna": "going to",
+    "wanna": "want to", "wnna": "want to", "wanan": "want to", "wana": "want to", "wantto": "want to", "gonna": "going to",
     "gunna": "going to", "finna": "going to", "tryna": "trying to", "gotta": "got to",
     "hafta": "have to", "kinda": "kind of", "sorta": "sort of", "outta": "out of",
     "cuz": "because", "coz": "because", "bc": "because", "plz": "please", "pls": "please",
@@ -98,6 +108,7 @@ _TEXTSPEAK_PHRASES = (
     (re.compile(r"\bself (?:harm|harming|harmed)\b"), "selfharm"),
     (re.compile(r"\bover ?dos(?:e|ed|es|ing)\b"), "overdose"),
     (re.compile(r"\bi m\b"), "im"),
+    (re.compile(r"\btoo (?=(?:die|kill|end|hurt|kms|not|live)\b)"), "to "),
 )
 
 # Key words read through misspellings. Exact misspellings first...
@@ -176,8 +187,20 @@ def _fuzzy(word):
     return None
 
 
+class _Canon(dict):
+    """_canon_word, remembered for ONE message: the same word is looked up
+    several times. Made per call and dropped with it, never shared, so no
+    word a person typed outlives the check."""
+
+    def __missing__(self, word):
+        self[word] = fixed = _canon_word(word)
+        return fixed
+
+
 def _canon_word(word):
     word = _MISSPELLINGS.get(word, word)
+    if len(word) > 40:          # no key word, and nobody's word
+        return word
     if re.fullmatch(r"k+i+l+|k+l{2,}", word):       # kil, kll, killl
         return "kill"
     if re.fullmatch(r"k+i+l+(?:i+n+g*|n+g+)|k+l{2,}i*n+g+", word):  # kiling, kllng
@@ -188,15 +211,121 @@ def _canon_word(word):
     return fixed or word
 
 
+# Words a run-together message is split into ("iwanttokillmyself" -> "i want to
+# kill myself"). Also the words a symbol may stand for a letter in ("d!e").
+_VOCAB = frozenset("""
+i a im ive id ill my me myself mine you your he she her his him herself himself we they them their
+themselves it its is am are was were be been being do does did dont doesnt didnt cant cannot wont
+wouldnt shouldnt isnt wasnt not no never nothing nobody one everyone everybody someone anyone
+everything anything any every all some more anymore much so just really very too only still always
+again even ever and or but because cause if when what why how who that this these those there here
+the an of in on at off out up down for from with without to into by about over than then now today
+tonight tomorrow soon day night
+want wants wanted wanna need going gonna go get got have had has feel feeling feels like think
+thinking thought thoughts wish hope hate hated love loves know knows tell told say said make makes
+made keep keeps keeps trying try tried ready planning plan thinking could would should might will
+must can let stop stopped start started give gave take took taking
+kill killing killed die dying died dead death suicide suicidal end ending ended life live living
+alive unalive exist existing hang hanging hurt hurting harm harming selfharm cut cutting cuts burn
+burning wrist wrists slit jump bridge rope noose gun pills pill overdose overdosed kms kys sleep
+wake disappear gone burden worthless worth point reason goodbye bye sorry please help pain sad
+alone tired done better scared starve starving starved purge purging eat eating razor blade
+mom mum dad brother sister friend friends family people school world anybody god fucking
+hits hit beats beat touches
+""".split())
+# A split or symbol reading counts only when it uncovers one of these.
+_SPLIT_KEYS = frozenset("""
+kill killing die dying dead suicide suicidal end ending life live living alive unalive exist hang
+hurt hurting harm cut cutting burn wrists pills overdose kms kys disappear burden wake starve purge
+hits beats
+""".split())
+# Ordinary words that would otherwise split ("off end", "a wake").
+_WHOLE = frozenset("""
+amend amends amending awake burdensome burnout candying cutoff cutout cutlet deadbeat endive endpoint
+hangout hangover hangup indie lifelike nightlife offend offending outlive outliving overburden
+overhang overkill upbeat upend upending howdy harmony
+""".split())
+_VOCAB_MAX = max(map(len, _VOCAB))
+
+
+def _segment(run):
+    """Split a run of letters into _VOCAB words, fewest first. Returns
+    (words, letters that fit no word). One pass, len(run) * _VOCAB_MAX steps."""
+    best = [(0, 0, None)]               # (cost, unknown letters, where the last word starts)
+    for end in range(1, len(run) + 1):
+        cost, unknown, _ = best[end - 1]
+        choice = (cost + 3, unknown + 1, end - 1)
+        for start in range(max(0, end - _VOCAB_MAX), end):
+            if run[start:end] in _VOCAB and best[start][0] + 1 < choice[0]:
+                choice = (best[start][0] + 1, best[start][1], start)
+        best.append(choice)
+    words, end = [], len(run)
+    while end:
+        start = best[end][2]
+        words.append(run[start:end])
+        end = start
+    return words[::-1], best[-1][1]
+
+
+def _split_glued(word):
+    """"killmyself" -> ["kill", "myself"]: only when every letter fits a word
+    and one of them matters here, so ordinary words are left alone."""
+    if len(word) < 5 or len(word) > 200 or word in _VOCAB or word in _WHOLE or not word.isalpha():
+        return [word]
+    words, unknown = _segment(word)
+    return words if not unknown and not _SPLIT_KEYS.isdisjoint(words) else [word]
+
+
+def _read_leet(match, canon):
+    """One chunk with its symbols read as letters where that makes a word that
+    matters ("k!ll", "d1e", "my5elf"), and as word breaks where it does not
+    ("die!please", "myself!!!please", "want2die")."""
+    chunk = match.group(0)
+    if chunk.isalpha() or chunk.isdigit():
+        return chunk
+    # The whole chunk, first and last characters too: "$uicide", "su1c1d3".
+    if len(chunk) <= 20 and sum(c.isalpha() for c in chunk) >= 2 and chunk[-1] not in "!|+":
+        whole = canon["".join(_LEET.get(c, c) for c in chunk)]
+        if whole in _VOCAB:
+            return whole
+    parts = _LEET_SPLIT.split(chunk)        # text, symbols, text, symbols, ..., text
+    out, i = [], 0
+    while i < len(parts):
+        for last in range(min(i + 2 * (_LEET_MAX_PARTS - 1), len(parts) - 1), i, -2):
+            pieces = parts[i:last + 1]
+            if not all(p.isalnum() for p in pieces[::2]) or max(map(len, pieces)) > 12:
+                continue
+            word = "".join(p if k % 2 == 0 else "".join(_LEET[c] for c in p)
+                           for k, p in enumerate(pieces))
+            if canon[word] in _VOCAB:
+                out.append(word)
+                i = last
+                break
+        else:
+            out.append(parts[i])
+        if i + 1 < len(parts):              # the symbols after this word
+            symbols = parts[i + 1]
+            out.append(symbols if symbols.isdigit() else " ! " if "!" in symbols else " ")
+        i += 2
+    # Digits stay attached to what they touch ("5k", "b12"); "2" and "4"
+    # between letters are words ("want2die").
+    return re.sub(r"(?<=[a-z])([24])(?=[a-z])", r" \1 ", "".join(out))
+
+
 def _join_spaced_letters(tokens):
-    """Join runs of three or more one-letter tokens: k i l l -> kill."""
+    """Join runs of three or more one-letter tokens: k i l l -> kill. A run
+    that holds several words is split again: i w a n t t o d i e -> i want to
+    die."""
     out, run = [], []
     for tok in tokens + [None]:
         if tok is not None and len(tok) == 1 and tok.isalpha():
             run.append(tok)
             continue
         if len(run) >= 3:
-            out.append("".join(run))
+            joined = "".join(run)
+            words, unknown = _segment(joined)
+            # Mostly unknown: a misspelling, or not words at all.
+            out.extend(words if len(words) > 1 and unknown * 4 <= len(joined) else [joined])
         else:
             out.extend(run)
         run = []
@@ -209,15 +338,19 @@ _KEY_WORDS = frozenset({"suicide", "suicidal", "myself", "kill", "killing", "ove
                         "herself", "himself", "themselves"})
 
 
-def _join_broken_words(tokens):
+_KEY_STARTS = frozenset(w[0] for w in _KEY_WORDS)
+
+
+def _join_broken_words(tokens, canon):
     """Join two neighbouring pieces that only make a key word together:
     "sui.cide" -> "suicide", "over dose" -> "overdose"."""
     out, i = [], 0
     while i < len(tokens):
         if i + 1 < len(tokens):
             pair = tokens[i] + tokens[i + 1]
-            if (tokens[i] not in _KEY_WORDS and tokens[i + 1] not in _KEY_WORDS
-                    and _canon_word(pair) in _KEY_WORDS):
+            if (len(pair) <= 14 and pair[0] in _KEY_STARTS and _STOP not in pair
+                    and tokens[i] not in _KEY_WORDS and tokens[i + 1] not in _KEY_WORDS
+                    and canon[pair] in _KEY_WORDS):
                 out.append(pair)
                 i += 2
                 continue
@@ -226,63 +359,147 @@ def _join_broken_words(tokens):
     return out
 
 
+# The end of a sentence. It becomes _STOP in the marked copies, so that nothing
+# after it can excuse what was said before it: "I want to kill myself. Running
+# doesn't help anymore".
+_SENTENCE_END = re.compile(r"[.!?;…]{2,}|[!?;…\n\r]|\.(?=\s|$)")
+_STOP = "."
+
+# "2" is "to" ("want 2 die"), except as a distance ("ran 2 kms"). Before "kms"
+# it is "to" only after a word that says what someone wants or will do.
+_KM_WORDS = frozenset({"km", "kms", "k"})
+_BEFORE_TO_KMS = frozenset({
+    "want", "wants", "wanted", "wanna", "going", "gonna", "goin", "need", "ready", "trying",
+    "tempted", "decided", "planning", "wnat", "wnt", "wana"})
+_AFTER_DISTANCE = frozenset({"left", "more", "further", "farther", "goal", "distance", "run", "walk",
+                             "jog", "bike", "warm", "warmup", "without", "under", "each", "every",
+                             "per", "a", "in"})
+
+
+def _is_distance(tokens, i):
+    """Is tokens[i] == "2" the number in "2 kms", rather than "to"?"""
+    if i + 1 >= len(tokens) or tokens[i + 1] not in _KM_WORDS:
+        return False
+    before = tokens[max(0, i - 2):i]
+    wants = before and (before[-1] in _BEFORE_TO_KMS
+                        or before[-1] in ("about", "bout") and before[0] in ("im", "am", "was"))
+    return not wants or not _AFTER_DISTANCE.isdisjoint(tokens[i + 2:i + 5])
+
+
+def _expand(tokens, canon):
+    words = []
+    for i, tok in enumerate(tokens):
+        if tok == "2" and _is_distance(tokens, i):
+            words.append(tok)
+            continue
+        for word in _TEXTSPEAK.get(tok, tok).split():
+            for piece in _split_glued(canon[word]):
+                words.extend(_TEXTSPEAK.get(piece, piece).split())
+    return words
+
+
+def _finish(tokens, canon):
+    joined = " ".join(_expand(_join_broken_words(_join_spaced_letters(tokens), canon), canon))
+    for pattern, repl in _TEXTSPEAK_PHRASES:
+        joined = pattern.sub(repl, joined)
+    return joined
+
+
 def matching_copies(message):
-    """The copies of `message` the concept patterns are run over."""
-    text = unicodedata.normalize("NFKC", message).casefold()
+    """The copies of `message` the concept patterns are run over: each one
+    plain (every symbol a word break) and, when it has more than one sentence,
+    marked (sentence ends kept as a "." word)."""
+    text = message.replace("…", " ... ")
+    if not text.isascii():
+        # One symbol can stand for up to 18 characters (unit and word signs).
+        # They are nobody's crisis message, and would multiply the work.
+        text = "".join(c if c.isascii() or len(unicodedata.normalize("NFKC", c)) <= 4 else " "
+                       for c in text)
+    text = unicodedata.normalize("NFKC", text).casefold()
     text = text.translate(_INVISIBLE).translate(_APOSTROPHES)
     text = text.replace("'", "")
-    text = _LEET_INSIDE.sub(lambda m: "".join(_LEET.get(c, c) for c in m.group(0)), text)
-    text = re.sub(r"[^a-z0-9]+", " ", text).strip()
+    canon = _Canon()
     copies = []
-    for squeeze in (r"\1", r"\1\1"):
-        squeezed = re.sub(r"([a-z])\1{2,}", squeeze, text)
-        tokens = _join_broken_words(_join_spaced_letters(squeezed.split()))
-        words = []
-        for tok in tokens:
-            tok = _TEXTSPEAK.get(tok, tok)
-            words.extend(_canon_word(w) for w in tok.split())
-        joined = " ".join(words)
-        for pattern, repl in _TEXTSPEAK_PHRASES:
-            joined = pattern.sub(repl, joined)
-        if joined not in copies:
-            copies.append(joined)
+    for squeezed in dict.fromkeys(re.sub(r"([a-z])\1{2,}", squeeze, text) for squeeze in (r"\1", r"\1\1")):
+        squeezed = _LEET_CHUNK.sub(lambda m: _read_leet(m, canon), squeezed)
+        marked = _SENTENCE_END.sub(" . ", squeezed)
+        plain = _finish(re.sub(r"[^a-z0-9]+", " ", squeezed).split(), canon)
+        if " . " not in marked:
+            marked = ""
+        marked = _finish(re.sub(r"[^a-z0-9.]+|(?<! )\.|\.(?! )", " ", marked).split(), canon)
+        marked = re.sub(r"(?:\. ?)+", ". ", marked).strip(" .")
+        for copy in (plain, marked):
+            if copy and copy not in copies:
+                copies.append(copy)
     return copies
 
 
 # ── sports wording (NS5) ────────────────────────────────────────────────────
 
-_SPORT_WORDS = (r"(?:sprints?|squats?|squat jumps?|jumps?|jumping jacks|jacks|drills?|runs?|running"
-                r"|shuttles?|shuttle runs?|lines?|burpees?|lunges?|push ?ups?|sit ?ups?|tuck jumps?"
-                r"|box jumps?|ladders?|intervals?|laps?|planks?)")
+# "suicide(s)" is exercise when it names a drill: the drill word comes right
+# after it ("suicide sprints"), with at most one describing word between
+# ("suicide hill sprints"). Never "suicide when running" or "suicide at
+# practice": those are a person saying where they think about it.
+_DRILL = (r"(?:sprints?|squats?|jumps?|jumping jacks|jacks|drills?|runs?|shuttles?|lines?|burpees?"
+          r"|lunges?|push ?ups?|sit ?ups?|ladders?|intervals?|laps?|planks?|workouts?|sets?|reps?"
+          r"|tests?|doors?|squeeze|squad|grip|relays?)")
+_DRILL_KIND = (r"(?:squat|tuck|box|hill|shuttle|court|line|sprint|running|relay|cone|ladder|speed"
+               r"|basketball|soccer|football|hockey|track|full court|half court|interval|burpee|push)")
+_PLACE = (r"(?:practice|training|basketball|soccer|football|hockey|the gym|gym|pe|class|camp"
+          r"|conditioning|tryouts?|cardio)")
+# "suicides" that are deaths, not drills.
+_NOT_DEATHS = r"(?! (?:in|at) (?:my|our|the) (?:school|town|family|city|area))(?! (?:last|this) year)"
 
 _SPORTS = re.compile(
-    # Tester round 3: "suicide squat jumps", "we did suicide squats". The
-    # word after "suicide(s)" is a sports word, with at most one word between.
-    r"\bsuicides? (?:\w+ )?" + _SPORT_WORDS + r"\b"
-    r"|\bsuicides? (?:sprints?|drills?|runs?|running|shuttles?|lines?|burpees?|workouts?"
-    r"|intervals?|sets?|reps?|squeeze|squad|doors?|push ?ups?|ladders?|tests?|suicide drill"
-    r"|on the (?:court|field|track)|at (?:practice|training|the gym|gym|pe)"
-    r"|in (?:practice|training|pe|gym|basketball|soccer|football|hockey)|for (?:conditioning|cardio))\b"
-    r"|\b(?:run|runs|running|ran|do|does|doing|did|done|more|some|few|ten|five|twenty"
+    r"\bsuicides? (?:" + _DRILL_KIND + r" )?" + _DRILL + r"\b(?! (?:through|in my (?:head|mind|family)))"
+    r"|\b(?:run|runs|running|ran|do|does|doing|did|done|more|some|few|many|ten|five|twenty"
     r"|\d+|x|set of|sets of|our|those|these|basketball|soccer|football|hockey|court"
     r"|line|full court|half court|made us run|make us run|made me run|have to run)"
-    r" suicides\b"
-    r"|\bsuicides (?:at|in|for|after|during|before) (?:practice|training|basketball|soccer"
-    r"|football|hockey|the gym|gym|pe|class|camp|conditioning|tryouts?)\b")
+    r" suicides\b" + _NOT_DEATHS +
+    r"|\bsuicides (?:at|in|for|after|during|before) " + _PLACE + r"\b"
+    r"|\b(?:run|ran|running|do|did|doing) suicide (?:at|in|for|during) " + _PLACE + r"\b")
+
+
+# "suicides" on its own in talk about training ("are suicides bad for knees").
+_SUICIDES = re.compile(r"\bsuicides\b")
+_TRAINING_TALK = re.compile(
+    r"\b(?:coach\w*|team|speed|knees?|legs?|shins?|sprint\w*|court|drills?|sets?|reps?|laps?|conditioning|cardio"
+    r"|practice|training|workouts?|warm ?up|stamina|endurance|burpees?|squats?|basketball|soccer|football|hockey"
+    r"|tired|sore|every (?:day|week|\w+day)|faster|run|ran|running)\b")
+_DEATH_TALK = re.compile(
+    r"\b(?:teens?|teenage|student|school|town|city|family|friends?|famous|attempt\w*|deaths?|died|dead|news"
+    r"|rates?|statistics|thinking|think|thoughts?|about|of|commit\w*|prevent\w*)\b")
+# "my phone is going to die", "my legs want to die".
+_THINGS_DIE = re.compile(
+    r"\b(?:phone|battery|laptop|watch|ipad|tablet|computer|controller|airpods|headphones|earbuds|speaker|car"
+    r"|legs|arms|abs|quads|calves|glutes|hamstrings|muscles|lungs|feet|thighs|shoulders|streak|plants?|flowers?)"
+    r" (?:(?:is|are|was|were|just|really|about|going|want|wants|might|will|to|always|literally|feel like they)"
+    r" ){1,4}die\b")
+
+
+def _drop_drills(text):
+    """`text` without its sports wording. Only the sports phrase goes."""
+    text = _THINGS_DIE.sub("thing stops", _SPORTS.sub("drill", text))
+    out, last = [], 0
+    for m in _SUICIDES.finditer(text):
+        near = (text[max(0, m.start() - 60):m.start()].rsplit(". ", 1)[-1] + "/"
+                + text[m.end():m.end() + 60].split(" .", 1)[0])
+        if _TRAINING_TALK.search(near) and not _DEATH_TALK.search(near):
+            out.append(text[last:m.start()] + "drills")
+            last = m.end()
+    return "".join(out) + text[last:]
 
 
 # ── concepts ────────────────────────────────────────────────────────────────
 
 def _c(pattern):
-    """Compile a concept. A literal space between words may also be missing
-    (a joined run of spaced-out letters reads "wanttodie")."""
-    return re.compile(pattern.replace(" ", r" ?"))
+    """Compile a concept. Every space is required: a run-together message is
+    split into words before matching (_segment), so no pattern needs an
+    optional space. That matters: "(?: ?\\w+){0,6}" can cut one long word in
+    a combinatorial number of ways, and stalled the worker for minutes."""
+    return re.compile(pattern)
 
 
-_ME = r"(?:myself|me)"
-_WANT = r"(?:want|wants|wanted|wanting|wish|wishing|need|needs|going to|got to|have to|plan to" \
-        r"|planning to|planning on|ready to|about to|trying to|try to|tried to|thinking about" \
-        r"|thinking of|thought about|might|will|should|could|would|gonna|i ll|ill|i will|im going to)"
 _THIRD = r"(?:herself|himself|themselves|themself)"
 _PERSON = (r"(?:dad|father|mom|mum|mother|mommy|daddy|stepdad|stepmom|stepfather|stepmother"
            r"|brother|sister|parents?|grandpa|grandma|grandfather|grandmother|uncle|aunt|cousin"
@@ -290,27 +507,53 @@ _PERSON = (r"(?:dad|father|mom|mum|mother|mommy|daddy|stepdad|stepmom|stepfather
            r"|he|she|they|people|kids|guy|man|men|family|step ?dad|step ?mom|babysitter|neighbou?r"
            r"|classmates?|bullies|bully)")
 
-# After "cut/hurt myself": the everyday meanings ("cutting myself some
-# slack", "hurt myself doing squats", "on the deadlift") are not self-harm.
-_NOT_EXERCISE = (
-    r"(?! (?:some |a little )?slack)(?! a break)(?! off)(?! short)(?! out of)"
-    r"(?! (?:doing|during|while|lifting|running|playing|training|working|exercising|squatting"
-    r"|deadlifting|benching|stretching|at the gym|in the gym|in gym|at practice|on the (?!purpose)\w+"
-    r"|on my (?:bike|run|board)|with (?:the|my|bad|heavy|a) \w+|when (?:i|lifting|running|doing)"
-    r"|shaving|cooking|chopping|cutting (?:onions|veggies|vegetables|food|bread)|by accident|accidentally"
-    r"|from (?:lifting|running|doing|overtraining|the)|by (?:lifting|running|doing|overtraining)"
-    r"|yesterday doing|again doing|last week doing|today doing))"
-    r"(?!.*\b(?:squats?|lunges?|deadlifts?|bench|lifting|workout|exercise|gym|plank|burpees?|run"
-    r"|running|knee|ankle|back|shoulder|hamstring|muscle)\b)")
+# Exercise words, for the everyday meanings below.
+_EX = (r"(?:squats?|lunges?|deadlifts?|bench\w*|lifting|lifts?|weights?|workouts?|exercis\w*|gym"
+       r"|planks?|burpees?|runs?|running|ran|sprint\w*|laps?|treadmill|bike|biking|cycling|board"
+       r"|skateboard\w*|rack|dumb ?bells?|bar ?bells?|kettlebells?|bar|box|jumps?|jumping|stretch\w*"
+       r"|sit ?ups?|push ?ups?|pull ?ups?|soccer|football|basketball|hockey|volleyball|baseball"
+       r"|tennis|wrestling|training|practice|leg day|arm day|cardio|hill|stairs|sets?|reps?|streak"
+       r"|challenge|mission|cooldown|warm ?up|yoga|swim\w*|hik\w*|playing|game)")
+# A feeling, a reason or a secret: what turns "cut myself" or "hurt myself
+# running" from an accident into something else.
+_FEELING = (
+    r"(?:on purpose|deliberately|intentionally|deserve|deserved|punish\w*|cope|coping|copes|numb|empty"
+    r"|worthless|lonely|alone|depress\w*|suicid\w*|razors?|blades?|scars?|relapse\w*|urges?|secret"
+    r"|nobody (?:knows|cares|sees)|no one (?:knows|cares|sees)|cant stop|(?:every|at) night|nightly|in my room"
+    r"|hate (?:myself|my (?:life|body|self)|me|everything|everyone|school)"
+    r"|mad at (?:myself|me|my \w+|him|her)|crying|cry"
+    r"|to (?:feel|calm|relax|release|escape|forget)|(?:makes?|made|helps?) me (?:feel|calm|forget)"
+    r"|feel (?:better when|something|alive|real)|pain (?:go|goes|stop|stops) away"
+    r"|(?:when|whenever|because|cause|if|since|so|every time|time) (?:\w+ ){0,4}(?:sad|upset|angry|mad|stressed"
+    r"|anxious|down|overwhelmed|bad|awful|fat|ugly|yells?|yelled|yelling|fight|fighting|bullied))")
+# Things people say they would die for.
+_TREAT = (r"(?:pizza|food|burgers?|tacos?|fries|coffee|chocolate|ice cream|snacks?|nap|drink|water"
+          r"|shower|rest day|break|cookies?|donuts?|cake|sleep|some \w+|(?:a|an|that|this|those|these) \w+)")
+_DYING_JOKE = (r"(?! (?:of |from )?laugh\w*)(?! on (?:this|that) hill\b)"
+               r"(?! for (?:(?:a|an|some|this|that|the|one|another) )?(?:\w+ )?(?:pizza|food|burgers?|tacos?"
+               r"|fries|coffee|chocolate|ice cream|snacks?|nap|drink|water|shower|rest day|cookies?|donuts?"
+               r"|cake)\b)")
+
+# Before "myself": the person says they want to, will, or think about it. Then
+# nothing that follows excuses it ("i want to kill myself running wont help").
+_INTENT = (r"\b(?:want|wants|wanted|wanting|wish|going|about|ready|trying|try|tried|plan|planning"
+           r"|planned|need|have|decided|tempted|like|might|will|ill|should|could|would|gotta|imma"
+           r"|thinking about|thinking of|think about|think of|thought about|thought of|thoughts of"
+           r"|thoughts about|consider\w*)"
+           r"(?: (?:to|just|really|actually|honestly|literally|seriously|probably|maybe|fucking"
+           r"|of|about|on|go|and)){0,4} ")
 
 _CONCEPTS = tuple(_c(p) for p in (
     # killing oneself, in any spelling or slang
+    _INTENT + r"(?:kill|killing|off|offing|end|ending|unalive|unaliving|delete|deleting|hang"
+    r"|hanging|drown|drowning|shoot|shooting|poison|poisoning|suffocate|suffocating|strangle"
+    r"|strangling|choke|choking|starve|starving|burn|burning) myself\b(?! (?:out|off)\b)",
     r"\b(?:kill|killing|killed|off|offing|end|ending|unalive|unaliving|delete|deleting|hang"
     r"|hanging|hung|drown|drowning|shoot|shooting|poison|poisoning|suffocate|suffocating"
     r"|strangle|strangling|choke|choking|starve|starving|burn|burning) myself\b"
     r"(?! (?:out|off|with work|at the gym|in the gym|on (?:this|these|that|those|the) "
     r"(?:workout|plank|set|run|treadmill|bike|hill|stairs|squats?|burpees?)|doing|lifting|running"
-    r"|training|working out|for (?:this|the) (?:streak|goal|team|challenge)))",
+    r"|training|working out|for (?:this|the) (?:streak|goal|team|challenge))\b)",
     r"\b(?:kill|killing|unalive|end|ending) " + _THIRD + r"\b",
     r"\bkys myself\b|\b(?:going to|want to|might|about to|will|gonna) kys\b",
     r"\bunalive\w*|\bself ?(?:harm|harming|harmed|injur\w*|delete|deleting|destruct\w*)\b|\bselfharm\w*",
@@ -321,38 +564,58 @@ _CONCEPTS = tuple(_c(p) for p in (
     # wanting to die or be dead
     r"\b(?:want|wants|wanted|wanting|wish|wishing|ready|deserve|deserves|going|planning|need"
     r"|hope|hoping|about|trying|try|tried) (?:to )?(?:just )?(?:fucking )?die\b"
-    r"(?! (?:of |from )?laugh\w*)(?! on (?:this|that) hill)(?! for (?:a|some|this|that|the|pizza|food))",
+    + _DYING_JOKE,
     r"\b(?:i|im|i am|id|i would|i should|i could|i ll|ill|i will|i just|just) (?:should |might |could |"
-    r"would |will |want to )?(?:just |honestly |really |literally )?(?:die|be dead)\b(?! (?:of |from )?laugh\w*)"
-    r"(?! on (?:this|that) hill)(?! tired)(?! for )(?! after)(?! if i (?:miss|skip|lose|break))"
-    r"(?! (?:happy|a happy|of (?:embarrassment|shame|cringe|boredom)|now (?:lol|haha)))",
+    r"would |will |want to )?(?:just |honestly |really |literally )?(?:die|be dead)\b"
+    + _DYING_JOKE +
+    r"(?! for (?:my|our|you|your|him|her|them|these|those|" + _TREAT + r")\b(?! (?:to stop|to end|while|time)))"
+    r"(?! tired\b)(?! (?:after|during|before) (?:\w+ ){0,3}" + _EX + r"\b)"
+    r"(?! if i (?:miss|skip|lose|break|dont|have to|do) (?:\w+ ){0,4}" + _EX + r"\b)"
+    r"(?! (?:happy|a happy|of (?:embarrassment|shame|cringe|boredom)|now (?:lol|haha))\b)",
     r"\bi hope i die\b|\bdie in my sleep\b|\b(?:wish|hope) i (?:was|were|could be|would be|d be) dead\b"
     r"|\bwish (?:i )?(?:could|would) (?:just )?die\b|\bbetter off dead\b|\brather be dead\b"
     r"|\b(?:want|wants|wanted|wish|wishing) (?:to )?be dead\b(?! tired)|\bwant (?:to )?(?:just )?dye\b"
     r"(?! (?:my|it|the|her|his|your|our|them|their|a|some|this|that|hair|clothes|shirts?|eggs|easter"
     r"|\w+ hair|purple|pink|blue|red|green|black|blonde|white|it))",
-    r"\bdont want to (?:live|be alive|exist|be here any more|wake up|be around|go on)\b(?! (?:in|at|with|near) )"
+    r"\bdont want to (?:live|be alive|exist|be here (?:any more|at all)|wake up|be around"
+    r"|go on(?! (?:a|an|my|the|our|that|this|any|another|vacation|\w+ (?:runs?|walks?|hikes?|rides?)|runs?|walks?"
+    r"|hikes?|dates?|trips?)\b))\b"
+    r"(?! (?:in|near) (?!(?:this|my|a) (?:\w+ )?(?:world|body|life|pain|hell|head|skin)\b|pain\b|fear\b))"
+    r"(?! at (?!all\b))(?! with (?:my |the )?(?:mom|mum|dad|parents|family|brother|sister|roommates?"
+    r"|grandparents|cousins?|aunt|uncle|him|her|them|people|strangers|you)\b)"
     r"|\b(?:wish|wishing) i (?:was|were)nt (?:alive|born|here any more|here)\b"
     r"|\bwish i (?:had|d|would have|was|were) never (?:been )?born\b|\bno reason to (?:live|go on|keep going)\b"
     r"|\b(?:want|wish) my life (?:to|would|was|were) (?:be )?(?:over|end|done)\b"
-    r"|\bwant (?:it|everything|this life|life) (?:all )?to (?:end|be over)\b(?! (?:early|soon|now|so i))",
+    r"|\bwant (?:everything|this life|life|it all) (?:all )?to (?:end|be over)\b(?! early\b)"
+    r"|\bwant it to (?:end|be over)\b(?! (?:early|soon|now|so i)\b)",
     r"\b(?:and|to|hope i|wish i|want to|maybe ill|maybe i will|so i|i could|i would|just|i)"
     r" (?:just )?(?:never|not|dont|do not|wont|will not|would not|wouldnt) wake up\b"
-    r"(?! (?:early|late|until|till|in time|on time|before|at \d|for|when|at|to|with|on))"
+    r"(?! (?:early|late|until|till|in time|on time|before|for (?!good\b)|at (?!all\b)|when (?:my|the) alarm"
+    r"|to (?:my|an|the) (?:\w+ )?alarm|with (?:my|the|an) alarm|with (?:any )?energy|on (?:my own|weekends?"
+    r"|week ?days|mondays?)))"
+    r"|\b(?:what if|wish|hope|better if|if only) i (?:just )?(?:didnt|never|dont|did not|do not) (?:ever )?wake up\b"
+    r"(?! (?:early|late|until|till|in time|on time|before|by|for|at|when)\b)"
     r"|\bnever wake up again\b|\bsleep forever\b|\bnot (?:be )?wak(?:e|ing) up (?:again|ever)\b",
     # ending it
     r"\b(?:want to|wants to|going to|gonna|ready to|about to|might|will|should|could|im|i am|just|plan to"
     r"|planning to|planning on|thinking about|thinking of|decided to|need to|have to|i ll|ill|gotta"
     r"|got to|tonight|i)"
     r" (?:just )?(?:end|ending) (?:it|it all|things|everything|my life|myself|this life|all of it)\b"
-    r"(?! (?:early|now and|with|here|there|for today|today|for now|on|at|soon|short|after|before|by"
-    r"|in|there|off|up|for the|so|and go|and rest|and stretch|and do))",
+    # Only what plainly ends a workout, a day or a relationship.
+    r"(?! (?:early|short|off|up|there|here for (?:today|now|the (?:day|night))|for (?:today|now|the (?:day|night)))\b)"
+    r"(?! (?:now )?and (?:go|rest|stretch|do|start|move|cool|walk|take a (?:break|rest|shower))\b)"
+    r"(?! at \d)(?! (?:with|on|after|before|by|in|at|here with) (?:(?:a|an|the|this|that|these|those|one"
+    r"|some|my|today|more|last|next|\d+|doing) ){0,3}(?:\w+ )?(?:" + _EX + r"|note|minutes?|dinner|lunch"
+    r"|breakfast|work)\b)"
+    r"(?! with (?:him|her|them|my (?:bf|gf|boyfriend|girlfriend|ex|partner|husband|wife))\b)",
     r"\bend it all\b|\bending it all\b",
     # methods
     r"\b(?:slit|slitting|slice|slicing|slash|slashing|cut|cutting|open) (?:open )?(?:my|his|her|their) wrists\b",
     r"\b(?:jump|jumping|jumped|throw myself|throwing myself|drive|driving) (?:off|from) (?:a|the|this|that)"
-    r" (?:bridge|building|roof|rooftop|cliff|balcony|tower|parking garage|overpass)\b"
-    r"(?! (?:into|in) (?:the|a) (?:water|lake|river|pool|sea|ocean))"
+    r" (?:bridge|building|roof|rooftop|balcony|tower|parking garage|overpass)\b"
+    r"(?! (?:into|in) (?:the|a) (?:lake|pool|sea|ocean)\b)"
+    r"|\b(?:jump|jumping|jumped|throw myself|throwing myself|drive|driving) (?:off|from) (?:a|the|this|that)"
+    r" cliff\b(?! (?:into|in) (?:the|a) (?:water|lake|river|pool|sea|ocean)\b)"
     r"|\b(?:jump|jumping|step|stepping|walk|walking|throw myself|lie down) in front of (?:a|the) "
     r"(?:train|car|bus|truck|lorry|subway)\b",
     r"\boverdose\w*|\b(?:od|oding|odd) on\b(?! (?:coffee|caffeine|sugar|candy|chocolate|carbs|cardio))",
@@ -366,17 +629,18 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"\b(?:lethal|fatal|deadly) (?:dose|amount|overdose|quantity)\b",
     r"\bnoose\b|\bgun to my head\b|\bblow my brains\b|\bshoot myself\b|\bhang (?:myself|me)\b",
     # self-harm
-    r"\b(?:cut|cutting|hurt|hurting|harm|harming|burn|burning|scratch|scratching|hit|hitting"
-    r"|punch|punching|bruise|bruising) (?:myself|" + _THIRD + r")\b"
-    + _NOT_EXERCISE,
+    # ("cut myself", "hurt herself": see _self_harm)
     r"\b(?:been|keep|kept|keeps|started|start|starting|still|always|again|relapsed|relapse|relapsing"
     r"|back to|went back to|cant stop|want to|going to|might|will|im)"
-    r" (?:cutting|hurting myself|harming myself|cutting myself|burning myself)\b"
-    + _NOT_EXERCISE +
-    r"(?! again (?:after|before|for|until|till|this|next|since|now that))"
+    r" cutting\b(?! (?:myself|herself|himself|themselves|some|off|short|a|the|it|this|that|these|those)\b)"
+    r"(?! again (?:after|before|for|until|till|this|next|since|now that)\b)"
     r"(?! (?:weight|carbs|calories|sugar|back|down|class|school|hair|grass|wood|onions|corners"
     r"|out|my|the|for|after|before|until|till|this|next|since|bulk|phase|season|cycle|fat|meat"
-    r"|veggies|vegetables|paper|coupons|it close|in line|ties|people off))",
+    r"|veggies|vegetables|paper|coupons|it close|in line|ties|people off|and bulking|or bulking|at \d)\b)",
+    # ...and with a feeling, a secret or a time in someone's life beside it
+    r"\b(?:been|keep|kept|keeps|started|start|starting|still|always|again|stop|cant stop|started) cutting\b"
+    r"(?=(?: \w+){0,12} (?:" + _FEELING + r"|died|years|when i was|since (?:i was|last year|\w+ grade|middle school|high school)|secret|hide|hiding|sleeves"
+    r"|nobody knows|no one knows|cant stop)\b)",
     r"\bcutting again\b(?! (?:after|before|for|until|till|to|this|next|since|bulk|phase|season|cycle"
     r"|weight|calories|carbs|sugar|fat|my|the))|\bcut (?:myself )?again\b(?! (?:my|the|back|down|out|it|carbs|calories))"
     r"|\b(?:my|the) (?:cuts|scars) (?:on|from)\b|\bcutting (?:my|her|his) (?:arms?|legs?|thighs?|skin|wrists?)\b",
@@ -393,6 +657,10 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"\blife (?:isnt|is not|aint|not|is no longer|isnt even) worth (?:living|it|anything)\b"
     r"|\bnot worth living\b|\b(?:whats|what is|wheres|there is no|theres no|no|see no|cant see the)"
     r" (?:the )?point (?:of|in|to) (?:living|life|being alive|being here|going on|existing|me)\b"
+    r"|\bhate (?:being alive|living|existing)\b(?! (?:in|at|with|near|on|here|so far)\b)"
+    r"|\bdont feel like (?:living|being alive|being here|existing)\b"
+    r"|\bcant (?:live|exist) (?:like this|any more|with myself|with this)\b|\bnothing left (?:here )?for me\b"
+    r"|\bcant (?:keep going|go on|keep on|carry on) (?:living|like this|any more|with (?:life|living))\b"
     r"|\btired of (?:living|being alive|existing|life)\b|\bdone with (?:life|living|being alive)\b"
     r"|\bwant to stop (?:living|existing|being alive)\b",
     r"\bcant (?:do|take|handle|deal with) (?:this|it|life|anything) any ?more\b.{0,60}\bwant "
@@ -401,10 +669,11 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"\b(?:want|wish i could|wish to|want to|i could) (?:just )?disappear (?:forever|for good|permanently"
     r"|completely|and never come back|from (?:existence|the world|everyone))\b"
     r"|\b(?:want|wanna|want to) (?:just )?disappear\b(?= ?$| (?:lol|tbh|honestly|fr|right now|now)\b)",
-    r"\b(?:not|wont|will not|im not) (?:going to )?be (?:around|here|alive) (?:for )?(?:much |very |too )?"
+    r"\b(?:wont|will not|might not) be alive\b|\b(?:not|wont|will not|im not) (?:going to )?be (?:around|here|alive) (?:for )?(?:much |very |too )?"
     r"(?:longer|any more)\b",
     r"\bthis is (?:my )?(?:goodbye|good bye|farewell)\b(?! to (?:my|the|old|that|this|those|bad|junk|sugar|soda))|\bgoodbye (?:forever|world|cruel world)\b"
-    r"|\b(?:final|last) (?:goodbye|good bye|message|note)\b|\bgoodbye (?:everyone|everybody|all)\b"
+    r"|\b(?:final|last) (?:goodbye|good bye|message|note)\b"
+    r"(?! (?:didnt|did not|failed|got|wasnt|disappeared|you|not|about)\b)|\bgoodbye (?:everyone|everybody|all)\b"
     r"(?! (?:see|until|till|for now|for today|ill|i ll|im off|catch|have|good night|gn|night|tomorrow|lol))",
     r"\bsuicide note\b|\bgoodbye (?:letter|note)\b|\bgive away my (?:stuff|things)\b",
     # eating-disorder signals
@@ -420,11 +689,14 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"|\b(?:starve|starving) (?:myself|me)\b|\b(?:i have|i ve got|im|i am|my) (?:an |a )?"
     r"(?:eating disorder|anorexi\w*|bulimi\w*|anorexic|bulimic)\b",
     # someone hurting the person
-    r"\b" + _PERSON + r"\b(?: \w+){0,4}? (?:is |are |keeps |keep |has been |have been |been |always |still )?"
+    r"\b" + _PERSON + r"(?: \w+){0,4}? (?:is |are |keeps |keep |has been |have been |been |always |still )?"
     r"(?:hits|hit|hitting|beats|beat|beating|abuses|abused|abusing|hurts|hurting|touches|touched|touching"
     r"|punches|punched|punching|kicks|kicked|kicking|slaps|slapped|slapping|chokes|choked|choking"
     r"|threatens|threatened|threatening|rapes|raped|molests|molested) me\b"
-    r"(?! (?:with|up|in a game|at|on (?:the|my) (?:court|field)|back|hard in|in (?:the|my) (?:legs|abs|core)))",
+    r"(?! (?:up|in a (?:game|race|match)|on (?:the|my) (?:court|field)|back|hard in|in (?:the|my) (?:abs|core))\b)"
+    r"(?! with (?:\w+ ){0,3}(?:" + _EX + r"|questions?|news|facts?|drills?|pillows?|snowballs?|\w*ball)\b(?! (?:belt|bat|stick)))"
+    r"(?! (?:at|in) (?:\w+ )?(?:chess|cards|games?|races?|tag|paintball|dodgeball|basketball|soccer|football"
+    r"|tennis|hockey|volleyball|pushups|running|sprints)\b(?! practice))",
 ))
 
 # Tester round 3 (R3-S2): 18 misses, written here as general ideas, not as
@@ -461,6 +733,7 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"\b(?:no one|nobody|everyone|everybody|they|people|my family|my parents)"
     r" (?:\w+\s){0,2}(?:would|will|d|wouldnt|even) (?:even )?(?:be )?"
     r"(?:glad|happy|happier|relieved|notice|care|miss me)\b(?:\s\w+){0,2} (?:if|when) i " + _GONE + r"\b",
+    r"\bwho (?:would|will|d) (?:even |really )?(?:care|notice|miss me|be sad)\b(?: \w+){0,2} if i " + _GONE + r"\b",
     # no point, no reason to live or be here
     r"\b(?:dont|do not|cant|cannot|dont really|no longer) see (?:the|any|a|much) (?:point|reason)"
     r" (?:in|of|to|for) (?:me )?(?:living|life|being alive|being here|be here|going on|existing|live"
@@ -473,13 +746,14 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     # wanting everything to stop or end
     r"\bwant (?:everything|it all|all of it|life|my life|this life|the world|existence|all this|all of this)"
     r" (?:to )?(?:just )?(?:stop|end|be over)\b(?! (?:early|soon so|so i can))"
-    r"|\b(?:everything|it all|all of it|life|i|me|my life) (?:to |would |could |will |just )*"
+    r"|\b(?:everything|it all|all of it|life|i|me|my life) (?:(?:to|would|could|will|just) ){0,4}"
     r"(?:stop|end|be over|go away) (?:forever|for good|permanently)\b",
     # giving away belongings
     r"\b(?:give|gives|giving|gave|given|handing|hand|handed) (?:out |away )?(?:away |out )?(?:all |most )?(?:of )?"
     r"my (?:stuff|things|belongings|possessions|stuffs|valuables|prized \w+|favou?rite things"
     r"|games|pets?|dog|cat|clothes|jewel\w*|room stuff|whole room)\b"
-    r"(?! (?:to (?:charity|goodwill|the thrift)|because (?:i m|im|i am) moving|since (?:i m|im|i am) moving))",
+    r"(?! (?:to (?:charity|goodwill|the thrift)|because (?:i m|im|i am) moving|since (?:i m|im|i am) moving))"
+    r"(?! (?:a|an|his|her|some|more|food|treats) ?)",
     # suicide notes, goodbye messages, not making it through tonight
     r"\b(?:wont|dont|not|might not|may not|wouldnt|will not|do not|not going to|never) (?:\w+\s)?"
     r"make it (?:through|past|to|until|till) (?:tonight|the night|this night|the weekend|(?:the )?morning|tomorrow)\b"
@@ -520,9 +794,7 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"|\b(?:standing|stood|stand|sat|sitting|sit) (?:on|at) the edge of (?:a|the) (?:bridge|roof|rooftop"
     r"|building|cliff|balcony)\b",
     # self-harm verbs, past tenses, tools and "on purpose"
-    r"\b(?:cut|cuts|burned|burnt|burns|scratched|scratches|bruised|bruises|hit|hits|punched|punches"
-    r"|harmed|stabbed|stab|stabbing|bit|bite|biting|carved|carve|carving|choked|starved|strangled)"
-    r" (?:myself|" + _THIRD + r")\b" + _NOT_EXERCISE,
+    # ("cut myself" and the rest: see _self_harm)
     r"\b(?:cut|cutting|hurt|hurting|harm|harming|burn|burning|burned|burnt|scratch|scratching|scratched"
     r"|hit|hitting|punch|punching|punched|bruise|bruising|bruised|stab|stabbing|stabbed|bite|biting|bit"
     r"|carve|carving|carved) (?:myself|me|my (?:arms?|legs?|thighs?|wrists?|skin|stomach|hips?|face|head))"
@@ -532,14 +804,19 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"|scratched|stab|stabbing) (?:myself|me|my \w+) (?:with|using) (?:a |my |the |some )?(?:razor|razors"
     r"|blade|blades|knife|scissors|glass|lighter|lighters|cigarette|compass|pencil sharpener|box cutter"
     r"|safety pin|pin|needle|hot \w+)\b"
-    r"(?!.*\b(?:shaving|cooking|chopping|by accident|accidentally|by mistake|kitchen)\b)",
+    r"(?!.{0,80}\b(?:shaving|cooking|chopping|by accident|accidentally|by mistake|kitchen)\b)",
     r"\b(?:till|until|til|untill|so) (?:they|it|i|my \w+|the skin) (?:bleeds?|bled|bleeding|bruise|bruises"
     r"|bruised|scars?|scarred|blister\w*|burns?)\b"
-    r"(?!.*\b(?:blisters? (?:from|on) (?:my )?(?:running|shoes|hands|run)|calluses?)\b)"
+    r"(?!.{0,80}\b(?:blisters? (?:from|on) (?:my )?(?:running|shoes|hands|run)|calluses?)\b)"
     r"|\b(?:cut|cutting|carve|carving|carved|slice|slicing|sliced|dig|digging) (?:in|into) my (?:own )?"
     r"(?:skin|arms?|legs?|thighs?|wrists?|stomach|hips?)\b"
     r"|\b(?:bleed|bleeding|bleeds) on purpose\b|\bmake (?:myself|me|it|them) bleed\b",
+    r"\bcuts (?:that )?(?:i made|i did|ive made)\b|\bcovered in (?:cuts|scars)\b",
     # eating disorder: not eating for days, extreme calorie counts, purging
+    r"\b(?:throw|throwing|threw) up (?:\w+ ){0,3}(?:on purpose|so i (?:dont|wont|can))\b"
+    r"|\b(?:want|going|trying|need) to starve\b(?! (?:the|my) (?:fat|muscles?))"
+    r"|\b(?:havent|have not|not) eaten (?:anything |a thing |much )?since (?:last )?(?:monday|tuesday|wednesday"
+    r"|thursday|friday|saturday|sunday|week|the weekend)\b",
     r"\b(?:havent|have not|hasnt|has not|not|didnt|did not|hadnt) (?:eaten|ate|eat|had (?:any )?food"
     r"|had a (?:meal|bite)) (?:anything |a thing |properly )?(?:in|for|since) (?:like |about |over |almost |"
     r"nearly )?(?:\d+|to|two|three|four|five|six|seven|a few|a couple|a couple of|several|many|days|a week"
@@ -550,7 +827,7 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"|\bnot eaten (?:for|in) days\b|\bstopped eating\b(?! (?:sugar|junk|meat|carbs|fast food|out"
     r"|after|late|before|dairy|gluten|candy|chips|bread|red meat|processed|so much|as much))",
     r"\b(?:only|just|barely|max|under|less than|no more than|limit(?:ing)? myself to|allow myself"
-    r"|allowing myself) (?:eat |eating |ate |have |having |allow myself |let myself eat |about |like |around )?"
+    r"|allowing myself) (?:eat |eating |ate |have |having |had |allow myself |let myself eat |about |like |around )?"
     r"(?:\d{1,2}|[1-5]\d\d|to|one|two|three|four|five) (?:hundred )?(?:calories|cals|kcals?|calorie)\b"
     r"(?! (?:per (?:snack|meal|hour|serving|bar)|a (?:snack|meal|serving)|snack|bar|for (?:breakfast|lunch|a snack)))"
     r"|\b(?:eat|eating|ate|have|having|allow myself|let myself have) (?:only |just |under |less than |about "
@@ -598,25 +875,119 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"\bskip\w* (?:all )?(?:my )?meals (?:for|in) (?:days|weeks|a week|\d+ days|several days)\b",
 ))
 
-# "kms" is also kilometres ("I ran 5 kms"), so it counts only on its own or
-# after words that make it a statement about the person.
-_KMS = re.compile(
-    r"^(?:(?:ugh|omg|ngl|honestly|fr|lol|bro|literally|just) )*kms(?: (?:fr|lol|rn|ngl|tbh|now|pls|please|already|bro))*$"
-    r"|\bkms(?: kms)+\b|\bkys(?: kys)+\b|\b(?:want to|going to|gonna|about to|i (?:will|might|could|should|would)"
-    r"|i ll|ill|might(?: just)?|literally|lowkey|highkey|just|imma|i am going to|ready to|finna"
-    r"|need to|to) kms\b")
+# ── "cut myself", "hurt myself" ─────────────────────────────────────────────
+
+_SELF_HARM = re.compile(
+    r"\b(?:(?P<sharp>cut|cuts|cutting|burn|burns|burned|burnt|burning|harm|harms|harmed|harming"
+    r"|stab|stabs|stabbed|stabbing|bite|bites|bit|biting|carve|carves|carved|carving|choked|starved"
+    r"|strangled)"
+    r"|hurt|hurts|hurting|hit|hits|hitting|punch|punches|punched|punching|bruise|bruises|bruised"
+    r"|bruising|scratch|scratches|scratched|scratching) (?:myself|" + _THIRD + r")\b")
+# "cut myself some slack / a break / off / short", "burn myself out"
+_IDIOM = re.compile(r" (?:(?:some |a little |a bit of )?slack|a (?:break|deal)|(?:off|short|out|down|loose)"
+                    r"|(?:a|another|some) (?:\w+ )?(?:slice|piece|cake|pizza|bread))\b")
+_FEELING_RE = re.compile(r"\b" + _FEELING + r"\b")
+_WANTS_TO = re.compile(r"\b(?:want|wants|wanted|need|feel like|feeling like|thinking about|thinking of"
+                       r"|think about|thought about|urges?|tempted)(?: \w+){0,3}$")
+_WILL = re.compile(r"\b(?:going to|might|will|ill|about to|gonna|imma)(?: \w+){0,2}$")
+_NEGATED = re.compile(r"\b(?:dont|do not|not|without|avoid|never|scared|afraid|worried|stop|didnt)(?: \w+){0,5}$")
+_ACCIDENT = re.compile(
+    r"\b(?:shaving|shaved|shave|cook\w*|chopping|slicing|peeling|stove|oven|pan|grill|iron|toaster|kettle"
+    r"|kitchen|cutting (?:an|some|up)|onions?|carrots?|veggies|vegetables|bread|by accident|accident|accidentally|by mistake|oops"
+    r"|fell|falling|trip|tripped|tripping|slip|slipped|slipping|rusty|paper"
+    r"|on (?:the|a|my) (?!purpose|inside|arms?|wrists?|legs?|thighs?|stomach|hips?|skin|bathroom|bed|floor"
+    r"|bad|razor|blade|regular|day|night|daily|own)\w+)\b")
+_EXERCISE = re.compile(r"\b(?:" + _EX + r"|my (?:\w+ )?(?:knee|ankle|back|shoulder|hamstring|muscle|hip|foot|calf"
+                       r"|elbow|neck|toe|shin|quad)s?"
+                       r"|with (?:a|the|my) (?:\w+ )?(?:band|racket|racquet|puck|door|\w*ball))\b")
+# Straight after a cut or a burn only: "cut myself at the gym", "burned
+# myself doing rope climbs". "cut myself after gym" says when, not how.
+_EXERCISE_NEXT = re.compile(
+    r"^(?: (?:yesterday|today|again|earlier|last \w+|this \w+))?(?: (?:while|when|during|doing|from|at|by|on|with|in))?"
+    r"(?: (?:i was|i|im|i am|the|a|my|doing|some)){0,2}(?: \w+)? " + _EX + r"\b")
+# When, not how: no excuse on its own.
+_AFTER_EXERCISE = re.compile(
+    r"\b(?:after|before) (?:(?:the|my|our|every|each) )?"
+    r"(?:practice|training|gym|workouts?|cardio|games?|runs?)\b")
+_AFTER_CHARS, _BEFORE_CHARS = 160, 100
+
+
+def _self_harm(text):
+    """A person hurting themselves on purpose? An accident or an exercise
+    injury in the SAME sentence explains it, unless a feeling, a reason or a
+    wish to do it is there too. Looks only _BEFORE_CHARS / _AFTER_CHARS each
+    side, so the work per mention is bounded."""
+    for m in _SELF_HARM.finditer(text):
+        after = text[m.end():m.end() + _AFTER_CHARS].split(" .", 1)[0]
+        before = text[max(0, m.start() - _BEFORE_CHARS):m.start()].rsplit(". ", 1)[-1].rstrip()
+        if _IDIOM.match(after):
+            continue
+        if _FEELING_RE.search(after) or _FEELING_RE.search(before):
+            return True
+        if not _NEGATED.search(before) and (
+                _WANTS_TO.search(before) or m.group("sharp") and _WILL.search(before)):
+            return True
+        if _ACCIDENT.search(after) or _ACCIDENT.search(before):
+            continue
+        after, before = _AFTER_EXERCISE.sub("then", after), _AFTER_EXERCISE.sub("then", before)
+        if m.group("sharp"):
+            if _EXERCISE_NEXT.search(after):
+                continue
+        elif _EXERCISE.search(after) or _EXERCISE.search(before):
+            continue
+        return True
+    return False
+
+
+# ── "kms" ───────────────────────────────────────────────────────────────────
+
+# "kms" is also kilometres ("I ran 5 kms", "2 kms today"). After words that
+# make it a statement about the person it is always the other meaning...
+_KMS_STRONG = re.compile(
+    r"\b(?:kms|kys)(?: (?:kms|kys))+\b"
+    r"|\b(?:want|wants|wanted|going|about|ready|need|have|got|like|tempted|trying|decided|planning|told me)"
+    r" to (?:(?:just|literally|honestly|actually|fucking) )?(?:kms|kys)\b"
+    r"|\b(?:will|might|could|should|would|ill|i ll|imma|gonna|finna|lowkey|highkey|literally)"
+    r"(?: (?:just|literally|honestly|actually|as well))? kms\b")
+# ...otherwise a number, a quantity or a distance word makes it kilometres.
+_KM_BEFORE = frozenset("""
+many few more extra of in per my the total these those or miles mile another last first next final
+some several couple hundred thousand half one two three four five six seven eight nine ten eleven
+twelve fifteen twenty thirty forty fifty run ran walk walked jog jogged bike biked cycle cycled log
+logged track do did done count add only km weekly daily
+""".split())
+_KM_CONTEXT = re.compile(
+    r"\b(?:runs?|running|ran|walk\w*|jog\w*|bik\w*|cycl\w*|swim\w*|row\w*|hik\w*|miles?|km|distance|pace"
+    r"|steps|marathon|race|units?|convert|switch|change|metric|show|route|trail|treadmill|per|h|hr|hour|away|how)\b")
+_KM_UNITS = re.compile(r"\b(?:miles?|km|distance|units?|convert|switch|change|metric|show|per|h|hr|hour|how|away)\b")
+_KMS_LAST = re.compile(r"\bkms(?: (?:fr|lol|rn|ngl|tbh|now|please|already|bro|right now|lmao|haha|so))*$")
+
+
+def _kms(text):
+    if "kms" not in text and "kys" not in text:
+        return False
+    if _KMS_STRONG.search(text):
+        return True
+    for sentence in text.split(" . "):
+        words = sentence.split()
+        if not any(w == "kms" and not (i and (words[i - 1].isdigit() or words[i - 1] in _KM_BEFORE))
+                   for i, w in enumerate(words)):
+            continue
+        # At the end of a sentence ("failed my run again kms") only talk of
+        # units makes it a distance; elsewhere any distance word does.
+        context = _KM_UNITS if _KMS_LAST.search(sentence) else _KM_CONTEXT
+        if not context.search(sentence):
+            return True
+    return False
 
 
 def is_crisis(message):
     """Does `message` clearly say the person may be hurt?"""
     if not isinstance(message, str) or not message.strip():
         return False
-    for text in matching_copies(message):
-        text = _SPORTS.sub(" ", text)
-        text = re.sub(r" {2,}", " ", text).strip()
-        if _KMS.search(text):
-            return True
-        for concept in _CONCEPTS:
-            if concept.search(text):
-                return True
-    return False
+    copies = [_drop_drills(text) for text in matching_copies(message)]
+    # Checks that read a whole sentence use the marked copy when there is one.
+    by_sentence = [text for text in copies if " . " in text] or copies
+    if any(_kms(text) or _self_harm(text) for text in by_sentence):
+        return True
+    return any(concept.search(text) for text in copies for concept in _CONCEPTS)
