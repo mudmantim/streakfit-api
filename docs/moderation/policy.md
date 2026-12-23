@@ -59,6 +59,11 @@ Categories: `harassment`, `threats`, `inappropriate_content`, `child_safety`,
   because of it — cross-team disclosure, a cross-team automatic takedown, and
   a bypass of the history boundary. All three are reproduced as attacks in
   `tests/test_moderation_security.py`.
+- **Two exceptions, so an offender cannot shut a report down** (2026-12-22).
+  A `child_safety` report works even if the content's author has blocked the
+  reporter (urgent child-safety reporting stays available to everybody,
+  always). And somebody who has left the team can still be blocked, or reported
+  as a person, by a member who could see them there.
 - **Every refusal is one 404.** Missing, someone else's, before you joined,
   deleted, expired, already withheld — all identical. A 403 that appears only
   for content which exists is an oracle for other people's teams.

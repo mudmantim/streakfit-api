@@ -144,8 +144,8 @@ What the pass guarantees:
   reproduced as a newly filed child-safety alert never being attempted at all,
   because fifty older notices sitting in backoff filled the batch window.
 - **Nothing urgent is ever abandoned.** There is no attempt cap. Backoff is
-  bounded — `(0, 1, 5, 15, 60, 240)` minutes, then a ceiling of 15 minutes for
-  urgent notices and 4 hours for ordinary ones — so a recovered provider drains
+  bounded — `(0, 1, 5, 15, 60, 240)` minutes, never more than 15 minutes for an
+  urgent notice or 4 hours for an ordinary one — so a recovered provider drains
   the backlog with no database edit.
 - **One transaction per notice.** A single commit for the batch reproduced as
   messages accepted by the provider and zero recorded, because one failing
