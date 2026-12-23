@@ -4468,6 +4468,9 @@ def verification_self():
 
     `observed` never carries user content. It carries counts.
     """
+    # Every `except` below rolls back first: on PostgreSQL a failed query leaves
+    # its transaction refusing all later ones, so one broken check used to turn
+    # the checks after it into UNKNOWN (audit 2026-12-22).
     _require_admin_secret()
     checks = []
 
@@ -4482,6 +4485,7 @@ def verification_self():
             "PASS", "VERIFIED", f"query returned, {users} accounts",
             duration_ms=int((datetime.utcnow() - started).total_seconds() * 1000)))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "db.reachable", "Database reachable",
             "The application can execute a query against its database.",
@@ -4513,6 +4517,7 @@ def verification_self():
         readable = migration['state'] == 'ok'
         at_head = bool(migration.get('atHead'))
     except Exception as exc:
+        db.session.rollback()
         readable, at_head = False, False
         migration = {'latest': None, 'appliedCount': None}
         _migration_exc = type(exc).__name__
@@ -4649,6 +4654,7 @@ def verification_self():
             limitations="Says a sweep ran, not that every expired row is gone; "
                         "deletion does not reach database backups."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.recent", "Conversation retention is running",
             "Expired conversation turns are being deleted on schedule.",
@@ -4695,6 +4701,7 @@ def verification_self():
             limitations="Says a sweep ran, not that every expired row is gone; "
                         "deletion does not reach database backups."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.moderation", "Moderation evidence retention is running",
             "Reported photos, messages and captions are being deleted on schedule.",
@@ -4732,6 +4739,7 @@ def verification_self():
             limitations="Says a sweep ran, not that every expired row is gone; "
                         "deletion does not reach database backups."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.team_photos", "Expired team photos are being erased",
             "Expired team photos are being erased on schedule.",
@@ -4775,6 +4783,7 @@ def verification_self():
             limitations="Counts teams only; a team a review or hold keeps is "
                         "waiting, not failing."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.ownerless_teams", "Empty ownerless teams are being deleted",
             "Empty ownerless teams are being deleted.",
@@ -4844,6 +4853,7 @@ def verification_self():
                         "backups. A pending report or legal hold can lawfully "
                         "keep an account past its window."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.child_lock", "Locked under-13 accounts are deleted",
             "Locked under-13 accounts are deleted after the retention window.",
@@ -4923,6 +4933,7 @@ def verification_self():
                         "backups, which retention cannot reach.",
             critical=False))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "moderation.evidence_key", "Sealed evidence is readable",
             "Preserved report images can still be decrypted by this build.",
@@ -4974,6 +4985,7 @@ def verification_self():
         # Only once the check is in the payload may it vouch for anything.
         generation_ok = gstate == "PASS"
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "moderation.notice_generation", "Review obligations become notices",
             "Review obligations are turned into notices without anybody "
@@ -5093,6 +5105,10 @@ def verification_self():
             reason = None
         if failing:
             observed += f"; {len(failing)} notice(s) failing persistently"
+            if state == "PASS":
+                state, evidence = "FAIL", "OBSERVED"
+                reason = ("Moderation notices keep failing to send, so nobody "
+                          "has been told about them.")
         checks.append(_self_check(
             "moderation.notices_delivered", "Urgent moderation notices reach somebody",
             "Child-safety notices are delivered, not merely generated.",
@@ -5103,6 +5119,7 @@ def verification_self():
             limitations="Counts what was RECORDED as delivered. It cannot see "
                         "whether a person read it."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "moderation.notices_delivered", "Urgent moderation notices reach somebody",
             "Child-safety notices are delivered, not merely generated.",
@@ -5127,6 +5144,7 @@ def verification_self():
             "The content store is missing or mostly unaccepted; the app has little to show.",
             critical=True))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "content.loaded", "Content store loaded",
             "The discovery library shipped with this build and parsed.",
@@ -5289,6 +5307,7 @@ def verification_self():
                 duration_ms=int((datetime.utcnow() - started_rl).total_seconds() * 1000),
                 critical=True))
         except Exception as exc:
+            db.session.rollback()
             checks.append(_self_check(
                 "ratelimit.shared_storage", "Rate limits survive a restart",
                 "Rate limiting is the control in front of the invite-code "
@@ -5370,6 +5389,7 @@ def verification_self():
                         "that is slow but under the timeout.",
             critical=True))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "ratelimit.bounded_io", "A stuck rate-limit backend cannot freeze the app",
             "Every call to the shared rate-limit backend gives up within a second.",
@@ -5795,9 +5815,11 @@ def _run_verification_background(run_id):
 def admin_project_status():
     _require_admin_secret()
     health = _compute_system_health()
-    latest = db.session.query(VerificationRun).order_by(VerificationRun.id.desc()).first()
-
     system_ok = health["database"] == "healthy"
+    # With the database down there is no last run to read, and asking for one
+    # turned the "red" this endpoint exists to report into a 500.
+    latest = (db.session.query(VerificationRun).order_by(VerificationRun.id.desc()).first()
+              if system_ok else None)
     verification_stale = (
         latest is not None and latest.finished_at is not None
         and (datetime.utcnow() - latest.finished_at) > timedelta(hours=24)
@@ -6150,6 +6172,10 @@ def login():
     username, password = fields
 
     user = User.query.filter_by(username=username).first()
+    if user is None and username != username.strip():
+        # Registration drops spaces around the name (phone keyboards add one),
+        # so typing the same thing here has to find the same account.
+        user = User.query.filter_by(username=username.strip()).first()
     # Always run a hash comparison — against a fixed dummy when the user doesn't
     # exist — so response time doesn't reveal whether the username is valid. The
     # error is deliberately ambiguous (never reveals whether the username exists).
@@ -6629,7 +6655,7 @@ def export_my_data():
     completions = db.session.execute(
         db.select(DailyCompletion.date, DailyCompletion.exercise_key)
         .where(DailyCompletion.user_id == user_id)
-        .order_by(DailyCompletion.date.desc()).limit(500)
+        .order_by(DailyCompletion.date.desc())      # all of it: this is "everything"
     ).all()
     coach_turns = db.session.execute(
         db.select(CoachTurn.role, CoachTurn.content, CoachTurn.created_at)
@@ -6739,14 +6765,14 @@ def export_my_data():
                            for slot in m.slots]}
             for m in db.session.execute(
                 db.select(DailyMission).where(DailyMission.user_id == user_id)
-                .order_by(DailyMission.mission_date.desc()).limit(500)
+                .order_by(DailyMission.mission_date.desc())
             ).scalars().all()
         ],
         "effort_choices": [
             {"date": d.isoformat(), "level": lv} for d, lv in db.session.execute(
                 db.select(DailyEffort.date, DailyEffort.level)
                 .where(DailyEffort.user_id == user_id)
-                .order_by(DailyEffort.date.desc()).limit(500)
+                .order_by(DailyEffort.date.desc())
             ).all()
         ],
         "exercise_completions": [
@@ -13908,7 +13934,7 @@ COACH_NOTE_TAXONOMY = {
     # health information is not ours to keep.
     "avoid_movements": {
         "jumping":    ("jumping", "jumps", "jump", "hopping", "high impact"),
-        "running":    ("running", "jogging"),
+        "running":    ("running", "run", "jogging", "jog"),
         "floor work": ("floor work", "floor exercises", "on the floor",
                        "getting down on the floor", "lying down"),
         "overhead":   ("overhead", "above my head", "arms up"),
@@ -13934,7 +13960,7 @@ _COACH_NOTE_SLOTS = ("activities", "avoid_movements", "session_prefs")
 # ages" does not.
 _LIKE_CUE = re.compile(
     r"\b(i (really |kind of |sort of )?(like|love|enjoy|prefer|fancy)"
-    r"|i'?m into|my favou?rite|i'?d rather|i always do|i like doing"
+    r"|i'?m into|my favou?rite|i'?d rather(?! not)|i always do|i like doing"
     r"|works best for me|i'?m best at)\b", re.I)
 
 _AVOID_CUE = re.compile(
@@ -13974,6 +14000,39 @@ _SENSITIVE_VETO = re.compile(
 _COACH_NOTE_MAX_PER_SLOT = 4
 
 
+_NEGATION = re.compile(r"\b(not|no more|never|avoid|hate|can'?t|cannot|don'?t|won'?t)\b", re.I)
+_CLAUSE_BREAK = re.compile(r"[.,;!?\n]+|\b(?:but|although|though|however)\b|\band (?=i\b|i'|can'?t|don'?t|not\b)", re.I)
+_COACH_NOTE_WORDS = re.compile(r"\b(" + "|".join(
+    re.escape(w) for slot in COACH_NOTE_TAXONOMY.values() for words in slot.values() for w in words)
+    + r")\b", re.I)
+
+
+def _coach_note_clauses(text):
+    """[(what the cue is read from, what the words are read from)].
+
+    Normally one: the whole message. A message that says both what somebody
+    likes and what they do not is read clause by clause, or one cue applies to
+    every movement in it: "I love running but I can't do jumping" used to be
+    remembered as avoiding both. A clause with no cue of its own ("Jumping? I
+    can't do it") takes the next clause's when that one names no movement or
+    time, and otherwise the one before it.
+    """
+    if not (_LIKE_CUE.search(text) and _NEGATION.search(text)):
+        return [(text, text)]
+    parts = [c for c in _CLAUSE_BREAK.split(text) if c.strip()]
+    own = [c if (_NEGATION.search(c) or any(cue.search(c) for cue in _CUE_FOR_SLOT.values())) else None
+           for c in parts]
+    out = []
+    for i, words in enumerate(parts):
+        cue = own[i]
+        if cue is None and i + 1 < len(parts) and own[i + 1] and not _COACH_NOTE_WORDS.search(parts[i + 1]):
+            cue = own[i + 1]
+        if cue is None and out:
+            cue = out[-1][0]
+        out.append((cue or "", words))
+    return out
+
+
 def _coach_note_extract(message):
     """Map the USER's message onto canonical tokens from COACH_NOTE_TAXONOMY.
 
@@ -13987,20 +14046,25 @@ def _coach_note_extract(message):
     Never called on Rickie's output.
     """
     found = {slot: [] for slot in _COACH_NOTE_SLOTS}
-    text = (message or "").strip()
+    # Phone keyboards type a curly apostrophe; the cues and the veto below are
+    # written with a straight one.
+    text = (message or "").replace("\u2019", "'").strip()
     if not text or _SENSITIVE_VETO.search(text):
         return found
 
-    low = " " + " ".join(text.lower().split()) + " "
-    for slot in _COACH_NOTE_SLOTS:
-        if not _CUE_FOR_SLOT[slot].search(text):
-            continue
-        for canonical, synonyms in COACH_NOTE_TAXONOMY[slot].items():
-            for synonym in synonyms:
-                if re.search(r"\b" + re.escape(synonym) + r"\b", low):
-                    if canonical not in found[slot]:
-                        found[slot].append(canonical)
-                    break
+    for cue, words in _coach_note_clauses(text):
+        low = " " + " ".join(words.lower().split()) + " "
+        for slot in _COACH_NOTE_SLOTS:
+            if not _CUE_FOR_SLOT[slot].search(cue):
+                continue
+            if slot != "avoid_movements" and _AVOID_CUE.search(cue) and not _LIKE_CUE.search(cue):
+                continue            # "I can't do mornings" is not how they like it
+            for canonical, synonyms in COACH_NOTE_TAXONOMY[slot].items():
+                for synonym in synonyms:
+                    if re.search(r"\b" + re.escape(synonym) + r"\b", low):
+                        if canonical not in found[slot]:
+                            found[slot].append(canonical)
+                        break
 
     # "I can't do running" is an avoid, not a favourite. When both readings fire
     # on the same token, the avoid wins — the cost of being wrong is asymmetric.
@@ -14073,6 +14137,10 @@ def _stage_coach_note(user_id, tokens):
         merged = _merge_note_tokens(slot, _json_list(getattr(note, slot)),
                                     tokens.get(slot, []))
         setattr(note, slot, json.dumps(merged))
+    # The avoid wins across messages too: "I can't do running" after "I love
+    # running" used to leave Rickie holding both.
+    avoid = _json_list(note.avoid_movements)
+    note.activities = json.dumps([t for t in _json_list(note.activities) if t not in avoid])
     db.session.flush()
 
 
@@ -15246,13 +15314,22 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
     real and documented rather than papered over.
     """
     now = now or datetime.utcnow()
+    began = time.monotonic()
+
+    def at():
+        """The time NOW, on `now`'s clock. A batch can outlast the lease (50
+        sends, each up to the provider timeout): stamping them all with the
+        batch's start made later claims expired the moment they were taken,
+        so a second runner could send the same notice."""
+        return now + timedelta(seconds=time.monotonic() - began)
+
     counts = {'delivered': 0, 'failed': 0, 'skipped': 0, 'contended': 0}
     if channel is None:
         channel = _notification_channel()
 
     if channel is not None:
         for candidate in _notices_for_delivery(now, limit):
-            if not _claim_notice(candidate.id, now):
+            if not _claim_notice(candidate.id, at()):
                 # Another worker got there first, or it was delivered between
                 # the scan and the claim. Either way it is not ours to send.
                 counts['contended'] += 1
@@ -15268,7 +15345,7 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
             except Exception:
                 # Composing a message must never abort the batch and take
                 # other notices' records down with it.
-                _record_notice_failure(notice, 'MessageError', now)
+                _record_notice_failure(notice, 'MessageError', at())
                 counts['failed'] += 1
                 continue
 
@@ -15278,7 +15355,7 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
                 if not receipt:
                     raise NotificationError('channel returned no receipt')
             except Exception as exc:
-                _record_notice_failure(notice, type(exc).__name__, now)
+                _record_notice_failure(notice, type(exc).__name__, at())
                 counts['failed'] += 1
                 continue
 
@@ -15287,8 +15364,7 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
             # nothing else.
             try:
                 notice.attempts = (notice.attempts or 0) + 1
-                notice.last_attempt_at = now
-                notice.delivered_at = now
+                notice.last_attempt_at = notice.delivered_at = at()
                 notice.channel = channel.name[:24]
                 notice.receipt = str(receipt)[:120]
                 notice.last_error = None
@@ -15437,6 +15513,11 @@ def moderation_notify_command(scheduled, mark_delivered):
         print(f"delivery via {channel.name}: {sent['delivered']} delivered, "
               f"{sent['failed']} failed, {sent['skipped']} waiting on backoff")
     else:
+        # Recorded as well: "the scheduler ran and could not deliver" and "the
+        # scheduler never ran" send the operator to different places.
+        _record_notification_run(
+            SOURCE_CRON if scheduled else SOURCE_MANUAL,
+            {'delivered': 0, 'failed': 0}, None, datetime.utcnow())
         print("no delivery channel configured (STREAKFIT_NOTIFY_CHANNEL unset) "
               "— nothing below has been sent to anybody")
 
@@ -18411,6 +18492,7 @@ def coach():
         try:
             system += "\n\n" + _build_rickie_context(user)
         except Exception:
+            db.session.rollback()     # or every later query here fails too
             app.logger.warning('rickie context build failed', exc_info=True)
         # Coach Notes: injected as background only, never recited (instruction is
         # inside the block). Wrapped so a memory hiccup can't take the Coach down.
@@ -18420,6 +18502,7 @@ def coach():
                 system += "\n\n" + note_block
                 app.logger.info("event=coach_memory_inject user_id=%s", user_id)
         except Exception:
+            db.session.rollback()
             app.logger.warning('coach note load failed', exc_info=True)
 
     if ctx_type == 'insight' and insight_text and user_id is not None:
@@ -18550,6 +18633,8 @@ def coach():
             if not tool_results:
                 break
             messages.append({'role': 'user', 'content': tool_results})
+        else:
+            stopped_early = True      # out of rounds, still asking for the tool
 
         # Cut short mid tool round, the only text is a preamble ("Let me check
         # the weather!"): not an answer, and not something to save as one.
