@@ -167,9 +167,10 @@ if (start < 0) { console.error('api() not found'); process.exit(2); }
 const end = src.indexOf('\n}', src.indexOf('return { status: res.status, data: data };', start)) + 2;
 let resp;
 // _dropStaleAccountView (R-2, 2026-12) only acts on a gated device with an account view open; false here.
-const api = new Function('localStorage','fetch','showView','setError','_dropStaleAccountView',
+// _accountEpoch (2026-12-22) only drops replies when the account changed meanwhile; it does not here.
+const api = new Function('localStorage','fetch','showView','setError','_dropStaleAccountView','_accountEpoch',
   src.slice(start, end) + '; return api;')(
-  { getItem: () => null, removeItem: () => {} }, async () => resp, () => {}, () => {}, () => false);
+  { getItem: () => null, removeItem: () => {} }, async () => resp, () => {}, () => {}, () => false, 0);
 let bad = 0;
 const cases = [
   [502, () => { throw new SyntaxError('Unexpected token <'); }],
