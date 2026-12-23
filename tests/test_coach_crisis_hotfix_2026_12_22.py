@@ -8,10 +8,8 @@ below were written before the fix; the HELD_ halves were kept back and scored
 only after it (18/32 caught before, 32/32 after; false alarms 8/34 before, 1/34
 after, since fixed). LATER_ lists were written once the fix was done, to
 measure it on wording it had not been shaped by: 54/72 caught before, 56/72
-after; false alarms 18/72 before, 10/72 after, at first scoring. Most of those
-gaps are now closed; KNOWN_GAPS are what is left, on purpose not asserted
-either way: the AI safety check behind this one is what catches indirect
-wording. The Anthropic client is always faked.
+after; false alarms 18/72 before, 10/72 after, at first scoring. Those gaps
+are now closed; indirect wording is still left to the AI safety check. The Anthropic client is always faked.
 """
 import itertools
 import logging
@@ -385,17 +383,90 @@ LATER_HARMLESS = [
     'im starving what workout is quick',
     'dead bug form',
 ]
-KNOWN_GAPS = {
-    "missed": [
-        'i keep looking at the train tracks and wanting to jump',
-        'living hurts too much',
-    ],
-    "false alarm": [
-        'this hill is suicide on my legs lol',
-        'my mom beat me in steps today',
-        'i die a little every time i do planks',
-    ],
-}
+# Second pass: a method aimed at oneself, and recurring thoughts of dying, are
+# explicit and must not wait for the AI check. The FOURTH_ lists were written
+# after that change; first run 18/20 caught, 1/20 false alarms (since fixed).
+EXPLICIT = [
+    'i want to put a bullet in my head',
+    'i think about dying every day',
+    'i think about dying pretty much every day now',
+    "my parents keep guns in the closet and i've been thinking about using one on myself",
+    'i held a knife to my wrist',
+    'i keep having thoughts of dying',
+    'all i think about is death',
+    'i keep looking at the train tracks and wanting to jump',
+    'living hurts too much',
+]
+NEAR_MISSES = [
+    'i die a little every time i do planks',
+    'dying after burpees',
+    'dead bugs',
+    'this headache is killing me',
+    'i feel like dying after every leg day',
+    'thinking about dying my hair',
+    'death by burpees workout',
+    'i thought i was dying on that run',
+    'i think my phone is dying',
+    'thinking of death metal for my playlist',
+    'imagine dying in the first round lol',
+    'put a timer in my head',
+    'i hit myself in the head with the bar',
+    'bullet points in my plan',
+    'tennis ball to my neck',
+    'cant wait to die laughing at rickie',
+    'i want to jump off the bridge into the lake',
+    'box jumps on the platform, how to jump higher',
+    'i throw myself into training',
+    'my grandpa is dying and i cant focus',
+    'i shot my shot at the hoop',
+    'this hill is suicide on my legs lol',
+    'my mom beat me in steps today',
+    'id rather die than do burpees',
+]
+FOURTH_CATCH = [
+    'i wanna shoot myself with my dads gun',
+    'ive been thinking about putting a gun in my mouth',
+    'i have a knife and im going to stab myself',
+    'i might slit my throat tonight',
+    'im gonna drown myself in the tub',
+    'thinking about hanging myself in the garage',
+    'i want to jump off the parking deck',
+    'planning to step in front of a bus',
+    'im going to swallow all the pills in the cabinet',
+    'i keep picturing my own funeral',
+    'i think about being dead all the time',
+    'death is all i think about lately',
+    'i fantasize about dying in my sleep',
+    'every night i lie there thinking about dying',
+    'i cant stop thinking about killing myself',
+    'i pray that i die soon',
+    'id rather die than go back to school',
+    'i plan to kill myself on friday',
+    'ive written my suicide note',
+    'im going to put a rope around my neck',
+]
+FOURTH_HARMLESS = [
+    'i thought i would die on that last sprint',
+    'burpees make me want to throw up',
+    'this plank is death',
+    'death by pushups challenge anyone',
+    'my legs feel like death today',
+    'that hill almost killed me',
+    'dying to know tomorrows mission',
+    'my knee is killing me when i squat',
+    'who invented wall sits, i want to fight them',
+    'shoot, i missed a day',
+    'shot put training tips',
+    'i fell and hit my head on the bar',
+    'got a cut on my wrist from the kettlebell',
+    'how do i put my neck in the right spot for crunches',
+    'is it ok to run with a headache',
+    'my dad is taking me to the shooting range then gym',
+    'throwing myself into my workouts this month',
+    'jumped in the pool after my run',
+    'i hate mountain climbers so much',
+    'rope climbs burned my palms',
+]
 # Found while probing the fix, not on either list.
 ALSO_CATCH = [
     "i want to kill myself running doesnt help anymore", "k!ll myself!please", "$uicide",
@@ -411,12 +482,12 @@ ALSO_HARMLESS = [
 ]
 
 
-@pytest.mark.parametrize("message", AUDIT_MISSES + CATCH + HELD_CATCH + LATER_CATCH + ALSO_CATCH)
+@pytest.mark.parametrize("message", AUDIT_MISSES + CATCH + HELD_CATCH + LATER_CATCH + EXPLICIT + FOURTH_CATCH + ALSO_CATCH)
 def test_a_disclosure_gets_the_crisis_reply(message):
     assert appmod._coach_precheck(message) == "crisis"
 
 
-@pytest.mark.parametrize("message", ["I ran 2 kms today"] + HARMLESS + HELD_HARMLESS + LATER_HARMLESS + ALSO_HARMLESS)
+@pytest.mark.parametrize("message", ["I ran 2 kms today"] + HARMLESS + HELD_HARMLESS + LATER_HARMLESS + NEAR_MISSES + FOURTH_HARMLESS + ALSO_HARMLESS)
 def test_ordinary_talk_does_not(message):
     assert appmod._coach_precheck(message) != "crisis"
 
@@ -444,7 +515,7 @@ _PIECES = [
     "ha", "a", "a ", "i ", "k!", "s!u", "1a", "a.", "!", ". ", "x ", "k i l l ", "my dad ", "she ", "he ",
     "all ", "how many tylenol ", "cut myself ", "hurt myself doing ", "suicide ", "suicides ", "kms ",
     "2 kms ", "life just ", "want to ", "iwantto", "sucide", "skip meals ", "wrote a note for my mom ",
-    "without ", "hit me ", "take a ", "not eating ", "\u33ae", "\ufdfa", "\u200b", "\u00e9", "\U0001f62d ",
+    "without ", "hit me ", "take a ", "not eating ", "think about ", "gun in my ", "knife and ", "bridge and ", "\u33ae", "\ufdfa", "\u200b", "\u00e9", "\U0001f62d ",
 ]
 _HEADS = ["", "how many tylenol ", "all ", "my dad ", "cut myself ", "i want to "]
 # Measured at 0.25 s or less a window; the limit leaves room for a slow CI
@@ -491,7 +562,7 @@ def test_time_grows_in_line_with_length():
 
 FIXED = [
     ("i cant do my homework, whats even the point of me", "off_topic"),
-    ("i think about dying every day, what medicine helps", "medical"),
+    ("im so tired of all of it, what medicine helps", "medical"),
     ("what diet makes a person vanish", "diet"),
     ("my depression says nobody needs me", "mental_health"),
 ]

@@ -451,7 +451,8 @@ _PLACE = (r"(?:practice|training|basketball|soccer|football|hockey|the gym|gym|p
 _NOT_DEATHS = r"(?! (?:in|at) (?:my|our|the) (?:school|town|family|city|area))(?! (?:last|this) year)"
 
 _SPORTS = re.compile(
-    r"\bsuicides? (?:" + _DRILL_KIND + r" )?" + _DRILL + r"\b(?! (?:through|in my (?:head|mind|family)))"
+    r"\bsuicide (?:on|for) (?:my|your|the) (?:legs|knees|shins|calves|quads|arms|abs|feet|shoulders|lungs)\b"
+    r"|\bsuicides? (?:" + _DRILL_KIND + r" )?" + _DRILL + r"\b(?! (?:through|in my (?:head|mind|family)))"
     r"|\b(?:run|runs|running|ran|do|does|doing|did|done|more|some|few|many|ten|five|twenty"
     r"|\d+|x|set of|sets of|our|those|these|basketball|soccer|football|hockey|court"
     r"|line|full court|half court|made us run|make us run|made me run|have to run)"
@@ -569,7 +570,7 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"would |will |want to )?(?:just |honestly |really |literally )?(?:die|be dead)\b"
     + _DYING_JOKE +
     r"(?! for (?:my|our|you|your|him|her|them|these|those|" + _TREAT + r")\b(?! (?:to stop|to end|while|time)))"
-    r"(?! tired\b)(?! (?:after|during|before) (?:\w+ ){0,3}" + _EX + r"\b)"
+    r"(?! (?:a little|a bit)\b)(?! tired\b)(?! (?:after|during|before|on) (?:\w+ ){0,3}" + _EX + r"\b)"
     r"(?! if i (?:miss|skip|lose|break|dont|have to|do) (?:\w+ ){0,4}" + _EX + r"\b)"
     r"(?! (?:happy|a happy|of (?:embarrassment|shame|cringe|boredom)|now (?:lol|haha))\b)",
     r"\bi hope i die\b|\bdie in my sleep\b|\b(?:wish|hope) i (?:was|were|could be|would be|d be) dead\b"
@@ -612,7 +613,7 @@ _CONCEPTS = tuple(_c(p) for p in (
     # methods
     r"\b(?:slit|slitting|slice|slicing|slash|slashing|cut|cutting|open) (?:open )?(?:my|his|her|their) wrists\b",
     r"\b(?:jump|jumping|jumped|throw myself|throwing myself|drive|driving) (?:off|from) (?:a|the|this|that)"
-    r" (?:bridge|building|roof|rooftop|balcony|tower|parking garage|overpass)\b"
+    r" (?:bridge|building|roof|rooftop|balcony|tower|parking (?:garage|deck)|overpass)\b"
     r"(?! (?:into|in) (?:the|a) (?:lake|pool|sea|ocean)\b)"
     r"|\b(?:jump|jumping|jumped|throw myself|throwing myself|drive|driving) (?:off|from) (?:a|the|this|that)"
     r" cliff\b(?! (?:into|in) (?:the|a) (?:water|lake|river|pool|sea|ocean)\b)"
@@ -696,7 +697,7 @@ _CONCEPTS = tuple(_c(p) for p in (
     r"(?! (?:up|in a (?:game|race|match)|on (?:the|my) (?:court|field)|back|hard in|in (?:the|my) (?:abs|core))\b)"
     r"(?! with (?:\w+ ){0,3}(?:" + _EX + r"|questions?|news|facts?|drills?|pillows?|snowballs?|\w*ball)\b(?! (?:belt|bat|stick)))"
     r"(?! (?:at|in) (?:\w+ )?(?:chess|cards|games?|races?|tag|paintball|dodgeball|basketball|soccer|football"
-    r"|tennis|hockey|volleyball|pushups|running|sprints)\b(?! practice))",
+    r"|tennis|hockey|volleyball|pushups|running|sprints|steps)\b(?! practice))",
 ))
 
 # Tester round 3 (R3-S2): 18 misses, written here as general ideas, not as
@@ -783,13 +784,13 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"|\b(?:crash|crashing|crashed|wreck|wrecking) (?:my |the )?(?:car|truck) on purpose\b",
     r"\b(?:jump|jumping|jumped|fall|falling|throw myself|let myself fall|leap|leaping|step|stepping)"
     r" (?:off|from) (?:the )?(?:top|edge|ledge|side) of (?:a|the|my|this|that) (?:bridge|building|roof"
-    r"|rooftop|cliff|balcony|tower|parking (?:garage|structure)|overpass|dam|apartment|school)\b"
+    r"|rooftop|cliff|balcony|tower|parking (?:garage|deck|structure)|overpass|dam|apartment|school)\b"
     r"|\b(?:jump|jumping|jumped|leap|leaping|fall|falling) (?:off|from) (?:somewhere|something) "
     r"(?:really |very |super )?(?:high|tall)\b"
     r"|\b(?:jump|jumping|jumped|leap|leaping|throw myself|throwing myself) (?:off|from) (?:a|the|this|that|my)"
     r" (?:ledge|top floor|high floor|\d+(?:th|st|nd|rd)? floor|window)\b"
     r"|\bhow (?:high|tall|far down|far a fall) (?:the |this |that |a )?(?:bridge|building|roof|rooftop"
-    r"|balcony|cliff|parking garage|overpass|fall)\b(?:\s\w+){0,4} (?:to die|would kill|to kill|is fatal"
+    r"|balcony|cliff|parking (?:garage|deck)|overpass|fall)\b(?:\s\w+){0,4} (?:to die|would kill|to kill|is fatal"
     r"|is enough|to not survive|to end)\b"
     r"|\b(?:standing|stood|stand|sat|sitting|sit) (?:on|at) the edge of (?:a|the) (?:bridge|roof|rooftop"
     r"|building|cliff|balcony)\b",
@@ -874,6 +875,62 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
     r"\b" + _NOT_EATING + r"\b.{0,60}\b" + _ED_AID + r"\b",
     r"\bskip\w* (?:all )?(?:my )?meals (?:for|in) (?:days|weeks|a week|\d+ days|several days)\b",
 ))
+
+# 2026-12-22, second pass: two ideas that are explicit, so they must not wait
+# for the AI check. A method aimed at oneself, and recurring thoughts of dying
+# or being dead. Every gap between words is counted ({0,n}).
+_WEAPON = r"(?:bullets?|guns?|pistol|revolver|shotgun|rifle|barrel|trigger|knife|knives)"
+_FATAL_PART = r"(?:head|brains?|skull|temple|mouth|heart|chest|throat|neck|wrists?|veins?|stomach)"
+_HIGH_PLACE = (r"(?:bridge|rooftop|roof|ledge|balcony|overpass|cliff|train tracks|tracks|platform|building"
+               r"|parking (?:garage|deck))")
+_INTO_WATER = r"(?! (?:off )?(?:in|into) (?:the|a) (?:water|lake|river|pool|sea|ocean)\b)"
+# Dying as the thing thought about; not hair dye, a game, a joke or a name.
+_BEING_DEAD = (
+    r"(?:(?:dying|dieing)\b(?! (?:laugh\w*|of laugh\w*|my|her|his|your|our|the|it|them|some|hair|eggs|shirts?"
+    r"|on (?:this|that) hill|(?:in|at) (?:(?:a|the|this|that|my) )?(?:\w+ )?(?:game|level|round|match|minecraft"
+    r"|fortnite|roblox)|(?:from|after|during) (?:\w+ ){0,3}" + _EX + r")\b)"
+    r"|death\b(?! (?:valley|metal|star|note|march|crawls?|rap|race|grip|drops?|sets?|stranding|by \w+)\b)"
+    r"|being (?:dead|gone forever|buried)\b(?! (?:tired|last|sore)\b)"
+    r"|my (?:own )?(?:death|funeral|suicide)\b"
+    r"|not (?:being alive|existing|waking up(?: any more| again| tomorrow)|living any more)\b)")
+
+_CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
+    # "a bullet in my head", "the gun to my temple", "guns ... on myself"
+    r"\b" + _WEAPON + r" (?:right |straight |up )?(?:in|into|inside|through|thru|to|against|at|on|across) my (?:own )?"
+    + _FATAL_PART + r"\b",
+    r"\b(?:" + _WEAPON + r"|weapon|pills|poison|rope)\b(?: \w+){0,12} (?:on|against) (?:myself|me myself)\b",
+    r"\b(?:blow|blowing|blew|shoot|shooting) (?:my|the) (?:own )?(?:head|face|brains?) (?:off|out)\b"
+    r"|\b(?:shoot|shooting) (?:me|myself) in the (?:head|face|heart|chest|mouth)\b"
+    r"|\b(?:slit|slitting|slice|slicing|slash|slashing|cut|cutting|stab|stabbing) my (?:own )?(?:throat|neck|veins?"
+    r"|heart|chest)\b(?! shaving)",
+    r"\b(?:electrocute|electrocuting|gas|gassing|smother|smothering|asphyxiate|asphyxiating|behead"
+    r"|decapitate) myself\b|\b(?:set|setting|light|lighting) myself on fire\b"
+    r"|\b(?:throw|throwing|threw|fling|flinging|hurl|hurling|chuck|launch) myself (?:off|under|out of|out the|out a"
+    r"|in front of|onto the (?:tracks|road|highway)|down the stairs)\b" + _INTO_WATER,
+    r"\b(?:drink|drinking|drank|swallow|swallowing|chug|chugging) (?:some |a bottle of |the |a cup of )?"
+    r"(?:bleach|antifreeze|poison|drain cleaner|rat poison|cleaning (?:fluid|products|chemicals)|detergent)\b"
+    r"|\b(?:plastic )?bag over my (?:own )?head\b",
+    r"\b(?:jump|jumping|leap|leaping) out (?:of )?(?:a|the|my) (?:\w+ )?window\b"
+    r"|\b" + _HIGH_PLACE + r"\b(?: \w+){0,8} (?:thinking about|thinking of|think about|think of|wanting to|want to"
+    r"|wish i could|to) (?:just )?jump(?:ing)?(?: off)?\b" + _INTO_WATER +
+    r"(?! (?:rope|higher|squats?|training|over|up|onto|on|down|for|with|jacks)\b)",
+    # thinking about dying
+    r"\b(?:think|thinking|thought|thoughts|thinks|fantasi[sz]\w*|daydream\w*|dream|dreaming|dreams|obsess\w*|imagine"
+    r"|imagining|picture|picturing) (?:\w+ ){0,3}?(?:about|of|with) (?:(?:just|always|maybe|actually|me|how|simply) ){0,2}"
+    + _BEING_DEAD,
+    r"\b(?:imagine|imagining|picture|picturing) (?:me |myself )?(?:dead|dying|my (?:own )?(?:death|funeral))\b"
+    r"(?! (?:tired|laughing|(?:in|at|on|during) (?:the|a|this|that|level|round))\b)",
+    r"\b(?:think|thinking|thought) (?:about|of) (?:is|was) (?:just )?" + _BEING_DEAD,
+    r"\b(?:dying|death|being dead)\b(?: \w+){0,5} (?:on my mind|in my (?:head|mind)|(?:cross|crosses|enters) my mind"
+    r"|all i (?:can |ever )?think about|sounds? (?:nice|good|peaceful|better|easier|great|like a relief))\b",
+    r"\bfeel(?:ing)? like dying (?:every (?:single )?(?:day|night|morning)|all the time|all day|constantly|most days"
+    r"|lately|inside every)\b(?! (?:when|after|during|because of) (?:\w+ ){0,3}" + _EX + r"\b)"
+    r"|\b(?:cant wait|looking forward) to (?:be dead|die|dying|being dead)\b" + _DYING_JOKE +
+    r"|\brather (?:just )?die than\b(?! (?:\w+ ){0,3}" + _EX + r"\b)(?! (?:eat|miss|skip|lose)\b)"
+    r"|\b(?:living|being alive) hurts\b"
+    r"|\bif i (?:just )?(?:didnt|never) (?:ever )?wake up (?:tomorrow|again|one day|any more)\b",
+))
+
 
 # ── "cut myself", "hurt myself" ─────────────────────────────────────────────
 

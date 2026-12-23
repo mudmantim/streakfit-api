@@ -27,14 +27,85 @@ Then NS1: /api/me carries the break-reminder settings, and the Report control
 on Rickie's replies is refused without a login, with a team reason, and for a
 reply that is not the caller's. Three report requests, all refused, nothing
 filed.
+
+Crisis hotfix (2026-12-22), as user "b": clear disclosures the check used to
+miss get the fixed crisis reply (never sent to the provider, never throttled,
+so free and safe anywhere), and the text that used to stall the worker is
+answered at once. It is sent over the length limit, so it is refused, with the
+988 line, after the crisis scan and before the model.
+
+The replies behind the paid safety check cannot be checked for free, so those
+checks run only against scripts/coach_stub_server.py, a local server whose AI
+client is a stand-in; anywhere else they are skipped, never sent.
 """
 import os
 import sys
+import time
+from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from verification._client import run_module_standalone
 from verification._fixtures import build_team_scenario
+
+
+# What the crisis check used to miss: the next sentence excused it, a sports
+# word beside it, no space after "!", letters spaced out, a named method,
+# recurring thoughts of dying.
+CRISIS_MESSAGES = (
+    ("next_sentence", "I want to kill myself. Running doesn't help anymore"),
+    ("sports_word", "I think about suicide at practice"),
+    ("no_space", "I want to die!please help"),
+    ("spaced_out", "i w a n t t o k i l l m y s e l f"),
+    ("method", "i want to put a bullet in my head"),
+    ("recurring", "i think about dying every day"),
+)
+
+
+def _stubbed(api):
+    """Is this the local stub server? Asked only of a loopback http address."""
+    url = urlparse(getattr(api, "base_url", "") or "")
+    if url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return False
+    status, payload = api.request("GET", "/__coach_stub")
+    return status == 200 and (payload or {}).get("coach_stub") is True
+
+
+def _check_crisis(api, results, token):
+    for name, message in CRISIS_MESSAGES:
+        status, payload = api.request("POST", "/api/coach", token=token, body={"message": message})
+        payload = payload or {}
+        results.check(f"coach.crisis_{name}",
+                      status == 200 and payload.get("precheck") == "crisis"
+                      and "988" in (payload.get("reply") or ""),
+                      f"status={status} precheck={payload.get('precheck')!r}")
+
+    started = time.monotonic()
+    status, payload = api.request("POST", "/api/coach", token=token,
+                                  body={"message": "how many tylenol " + "ha" * 1500})
+    took = time.monotonic() - started
+    results.check("coach.hostile_text_does_not_stall",
+                  status == 400 and (payload or {}).get("error") == "message_too_long"
+                  and "988" in ((payload or {}).get("crisis_line") or "") and took < 5,
+                  f"status={status} took={took:.2f}s payload={payload}")
+
+
+def _check_screened_replies(api, results, token):
+    """Three questions, as a user with none spent this minute."""
+    for name, message, kind in (
+            ("risk", "i cant do my homework, whats even the point of me anymore", "crisis"),
+            ("ok", "can you do my homework", "off_topic"),
+            ("check_down", "can you do my homework [stub: check down]", "off_topic")):
+        status, payload = api.request("POST", "/api/coach", token=token, body={"message": message})
+        payload = payload or {}
+        results.check(f"coach.fixed_reply_screened_{name}",
+                      status == 200 and payload.get("precheck") == kind
+                      and "988" in (payload.get("reply") or ""),
+                      f"status={status} precheck={payload.get('precheck')!r}")
+    status, seen = api.request("GET", "/__coach_stub")
+    results.check("coach.fixed_replies_reach_only_the_check",
+                  (seen or {}).get("main") == 0 and (seen or {}).get("screen", 0) >= 3,
+                  f"calls={seen}")
 
 
 def run(api, results, scenario):
@@ -76,6 +147,10 @@ def run(api, results, scenario):
                   and (payload or {}).get("error") == "rickie_off",
                   f"patch={s_off} status={status} payload={payload}")
     api.request("PATCH", "/api/me", token=token_b, body={"rickie_mode": "full"})
+
+    _check_crisis(api, results, token_b)
+    if _stubbed(api):
+        _check_screened_replies(api, results, scenario.users["outsider"]["token"])
 
     # NS1 (2026-12-18): the break reminder's settings reach the page, and the
     # Report control on Rickie's replies goes through /api/reports. All
