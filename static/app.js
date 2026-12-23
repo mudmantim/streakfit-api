@@ -1540,7 +1540,8 @@ var MODERATION_DECISION_LABELS = {
     'suspend_social': 'Posting to teams is paused',
     'remove_from_team': 'Removed from a team',
     'restrict_content': 'Something you posted was hidden',
-    'restrict_reporting': 'Reporting is paused on your account'
+    'restrict_reporting': 'Reporting is paused on your account',
+    'restrict_reporter': 'Reporting is paused on your account'
 };
 
 
@@ -9513,6 +9514,10 @@ function _submitCoachMessage() {
     _sendCoachMessage(msg, { type: 'general' });
 }
 
+// Shown when the failure did not come from our server, so carries no line of
+// its own: no connection, or a 502 from the host while the app restarts.
+var COACH_CRISIS_FALLBACK = 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) any time, or your local emergency number if you\u2019re in danger, and tell a trusted adult.';
+
 async function _sendCoachMessage(message, context) {
     if (_coachInput.disabled) return;      // one question at a time
     var thread = _coachThread;
@@ -9535,13 +9540,12 @@ async function _sendCoachMessage(message, context) {
     _coachInput.disabled   = false;
     _coachSendBtn.disabled = false;
 
-    // Every refusal carries the 988 line (crisis_line): a refused message may
-    // be a crisis the keyword pre-check missed. Shown under the refusal text.
-    var crisisLine = (result && result.status !== 200 && result.data && typeof result.data.crisis_line === 'string')
-        ? result.data.crisis_line : '';
+    // Every refusal shows the 988 line: a refused message may be a crisis the
+    // keyword pre-check missed. The server's own wording when it sent one.
+    var crisisLine = (result && result.data && typeof result.data.crisis_line === 'string'
+        && result.data.crisis_line) || COACH_CRISIS_FALLBACK;
     if (!result || result.status === 0) {
-        _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.\n'
-            + 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) or your local emergency number, and tell a trusted adult.');
+        _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
     } else if (result.status === 409 && result.data && result.data.error === 'rickie_off') {
         // Turned off on another device while this panel was open.
         _appendCoachMsg('coach', 'Rickie is turned off for this account. You can turn him back on in Settings.');

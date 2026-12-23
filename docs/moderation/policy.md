@@ -64,6 +64,14 @@ Categories: `harassment`, `threats`, `inappropriate_content`, `child_safety`,
   reporter (urgent child-safety reporting stays available to everybody,
   always). And somebody who has left the team can still be blocked, or reported
   as a person, by a member who could see them there.
+- **Threats and harassment sent before a block stay reportable** (owner decision
+  2026-12-23). If the sender then blocks the person they threatened, what they
+  sent up to that moment can still be reported; what they send afterwards was
+  never visible and is still a 404. The block also hides the message, and its
+  Report button with it, so the way left on screen is Report beside their name
+  in the team list. That report copies their last messages from before the
+  block, so posting more afterwards cannot push the threat out of it. It copies
+  text only, not photos.
 - **Every refusal is one 404.** Missing, someone else's, before you joined,
   deleted, expired, already withheld — all identical. A 403 that appears only
   for content which exists is an oracle for other people's teams.
@@ -94,9 +102,15 @@ secret needs to be pasted anywhere.**
 | `POST /api/admin/appeals/<id>/decide` | uphold or overturn |
 
 Actions, as `MODERATION_ACTIONS` defines them: `dismiss`, `escalate`,
-`restrict_reporting`, `lift_reporting_restriction`, `restrict_content`,
-`unrestrict_content`, `suspend_social`, `lift_suspension`,
+`restrict_reporting`, `lift_reporting_restriction`, `restrict_reporter`,
+`lift_reporter_restriction`, `restrict_content`, `unrestrict_content`, `suspend_social`, `lift_suspension`,
 `remove_from_team`.
+
+`restrict_reporting` acts on the person the report is about;
+`restrict_reporter` acts on the person who **filed** it (owner decision
+2026-12-23). `dismiss` and `restrict_reporter` also lift whatever that report
+had hidden. If a different report still holds the same content it stays hidden,
+and the response says so (`content_restricted: true`).
 
 The queue carries `counts.undelivered_notices` alongside the work itself,
 because a calm queue and a growing undelivered count is what "nobody is being

@@ -11790,6 +11790,11 @@ REPORT_CATEGORIES = (
 # See docs/moderation/policy.md -- OPEN DECISION 2 if this should widen.
 AUTO_RESTRICT_CATEGORIES = ('child_safety',)
 
+# Reasons that still work, for what was sent BEFORE it, after the sender has
+# blocked the reporter (owner decision 2026-12-23). child_safety is not here
+# because no block stops it at all.
+BEFORE_BLOCK_CATEGORIES = ('threats', 'harassment')
+
 SUBJECT_TYPES = ('user', 'message', 'photo', 'challenge', 'coach_reply')
 
 # Reporting one of Rickie's replies (owner decision 2026-12-18, NS1). Its own
@@ -11937,15 +11942,15 @@ def _blocked_ids_for(user_id):
     return out
 
 
-def _blocked_by(blocker_user_id, blocked_user_id):
-    """True if `blocker_user_id` has blocked `blocked_user_id` (one direction)."""
+def _blocked_at(blocker_user_id, blocked_user_id):
+    """When `blocker_user_id` blocked `blocked_user_id`, or None if they have not."""
     if blocker_user_id is None or blocked_user_id is None:
-        return False
+        return None
     return db.session.execute(
-        db.select(db.func.count(UserBlock.id)).where(
+        db.select(UserBlock.created_at).where(
             UserBlock.blocker_user_id == blocker_user_id,
             UserBlock.blocked_user_id == blocked_user_id)
-    ).scalar() > 0
+    ).scalar_one_or_none()
 
 
 def _is_blocked_between(a_user_id, b_user_id):
@@ -12024,7 +12029,8 @@ def _require_social_privileges(user_id):
     }), 403
 
 
-def _resolve_reportable_content(user_id, subject_type, subject_ref, ignore_blocks=False):
+def _resolve_reportable_content(user_id, subject_type, subject_ref, ignore_blocks=False,
+                                allow_before_block=False):
     """Find the content, establish where it lives, and decide whether this
     person is allowed to see it. Returns a dict, or None.
 
@@ -12140,8 +12146,15 @@ def _resolve_reportable_content(user_id, subject_type, subject_ref, ignore_block
     # to everybody, always (owner decision, see create_report). Without it an
     # offender could send something to a child, block them, and make their
     # report a 404 (audit 2026-12-22). Every other limit above still applies.
-    if not ignore_blocks and author_id is not None and _blocked_by(author_id, user_id):
-        return None
+    #
+    # `allow_before_block` is for threats and harassment (owner decision
+    # 2026-12-23): what the author sent up to the moment they blocked this
+    # reporter was in the reporter's thread, so blocking them does not take it
+    # out of reach. What came after the block never was, and stays a 404.
+    if not ignore_blocks:
+        blocked_at = _blocked_at(author_id, user_id)
+        if blocked_at is not None and not (allow_before_block and created_at <= blocked_at):
+            return None
 
     context["team_id"] = team_id
     return {"team_id": team_id, "author_id": author_id,
@@ -12153,21 +12166,28 @@ PERSON_REPORT_MESSAGE_LIMIT = 20
 
 def _person_report_messages(reporter_id, reported_user_id, team_id):
     """The reported person's latest text messages in `team_id` that the
-    reporter could see (sent after the reporter joined), oldest first."""
+    reporter could see (sent after the reporter joined), oldest first.
+
+    If that person has blocked the reporter, it stops at the block. The
+    reporter saw nothing later, and otherwise a sender could block somebody
+    and push a threat out of the copy by posting enough after it."""
     joined = db.session.execute(
         db.select(TeamMembership.joined_at).where(
             TeamMembership.team_id == team_id, TeamMembership.user_id == reporter_id)
     ).scalar_one_or_none()
     if joined is None or reported_user_id is None:
         return []
+    q = db.select(TeamMessage).where(
+        TeamMessage.team_id == team_id,
+        TeamMessage.sender_user_id == reported_user_id,
+        TeamMessage.sender_type == 'user',
+        TeamMessage.photo_id.is_(None), TeamMessage.challenge_id.is_(None),
+        TeamMessage.created_at >= joined)
+    blocked_at = _blocked_at(reported_user_id, reporter_id)
+    if blocked_at is not None:
+        q = q.where(TeamMessage.created_at <= blocked_at)
     rows = db.session.execute(
-        db.select(TeamMessage).where(
-            TeamMessage.team_id == team_id,
-            TeamMessage.sender_user_id == reported_user_id,
-            TeamMessage.sender_type == 'user',
-            TeamMessage.photo_id.is_(None), TeamMessage.challenge_id.is_(None),
-            TeamMessage.created_at >= joined)
-        .order_by(TeamMessage.created_at.desc()).limit(PERSON_REPORT_MESSAGE_LIMIT)
+        q.order_by(TeamMessage.created_at.desc()).limit(PERSON_REPORT_MESSAGE_LIMIT)
     ).scalars().all()
     return list(reversed(rows))
 
@@ -12411,7 +12431,8 @@ def create_report():
             return jsonify({"error": "subject_ref is required for content reports."}), 400
         resolved = _resolve_reportable_content(
             user_id, subject_type, subject_ref,
-            ignore_blocks=category in AUTO_RESTRICT_CATEGORIES)
+            ignore_blocks=category in AUTO_RESTRICT_CATEGORIES,
+            allow_before_block=category in BEFORE_BLOCK_CATEGORIES)
         if resolved is None:
             # One answer for every refusal -- missing, someone else's, before
             # you joined, deleted, expired, already withheld. Distinguishing
@@ -12935,6 +12956,8 @@ MODERATION_ACTIONS = (
     'escalate',
     'restrict_reporting',
     'lift_reporting_restriction',
+    'restrict_reporter',
+    'lift_reporter_restriction',
     'restrict_content',
     'unrestrict_content',
     'suspend_social',
@@ -12942,6 +12965,26 @@ MODERATION_ACTIONS = (
     'remove_from_team',
 )
 COACH_REPLY_ACTIONS = ('dismiss', 'escalate')
+# These act on whoever FILED the report; every other action is about the
+# person or content it names (owner decision 2026-12-23).
+REPORTER_ACTIONS = ('restrict_reporter', 'lift_reporter_restriction')
+
+
+def _lift_content_holds_of(report, now):
+    """Lift the content restrictions THIS report created, and only those.
+
+    Two people can report the same message. Lifting by (subject_type,
+    subject_ref) -- which is what this did first -- meant dismissing one
+    report un-hid content another report was still holding, including an
+    unreviewed child_safety hold. The content stays hidden while any unlifted
+    row remains, because `_is_content_restricted` asks whether ANY exists.
+    """
+    for r in db.session.execute(
+        db.select(ContentRestriction).where(
+            ContentRestriction.report_id == report.id,
+            ContentRestriction.lifted_at.is_(None))
+    ).scalars().all():
+        r.lifted_at = now
 
 
 @app.route('/api/admin/reports/<string:public_id>/action', methods=['POST'])
@@ -12987,7 +13030,8 @@ def admin_report_action(public_id):
     # A caller may still pass the values; they must match. Sending something
     # else is refused rather than ignored, so a mistaken operator script fails
     # loudly instead of silently moderating the wrong person.
-    target_user_id = report.reported_user_id
+    target_user_id = (report.reporter_user_id if action in REPORTER_ACTIONS
+                      else report.reported_user_id)
     team_id = report.team_id
     claimed_user = _int_or_none(data.get('target_user_id'))
     if claimed_user is not None and claimed_user != target_user_id:
@@ -13008,6 +13052,9 @@ def admin_report_action(public_id):
     now = datetime.utcnow()
 
     if action == 'dismiss':
+        # A dismissed report hides nothing (owner decision 2026-12-23). It
+        # used to leave the content hidden until a second, separate action.
+        _lift_content_holds_of(report, now)
         report.status = 'closed'
         report.disposition = 'dismissed'
         report.reviewed_at = now
@@ -13033,21 +13080,7 @@ def admin_report_action(public_id):
         report.reviewed_at = now
 
     elif action == 'unrestrict_content':
-        # ONLY the rows this report created.
-        #
-        # Two people can report the same message. Lifting by (subject_type,
-        # subject_ref) -- which is what this did first -- meant dismissing one
-        # report un-hid content another report was still holding, including an
-        # unreviewed child_safety hold. The content stays hidden while any
-        # unlifted row remains, because `_is_content_restricted` asks whether
-        # ANY exists.
-        rows = db.session.execute(
-            db.select(ContentRestriction).where(
-                ContentRestriction.report_id == report.id,
-                ContentRestriction.lifted_at.is_(None))
-        ).scalars().all()
-        for r in rows:
-            r.lifted_at = now
+        _lift_content_holds_of(report, now)
         still_held = _is_content_restricted(report.subject_type, report.subject_ref)
         report.status = 'closed'
         report.disposition = ('content_allowed' if not still_held
@@ -13104,7 +13137,7 @@ def admin_report_action(public_id):
         # not a new clock.
         report.escalated_at = now
 
-    elif action == 'restrict_reporting':
+    elif action in ('restrict_reporting', 'restrict_reporter'):
         # Deliberate reporting abuse, established by a reviewer who wrote down
         # why -- never inferred from a count of dismissals.
         #
@@ -13112,6 +13145,11 @@ def admin_report_action(public_id):
         # one, and nothing in this system counts dismissals and acts on the
         # total. This branch requires a human to have looked and to leave a
         # note, which is the record an appeal is later judged against.
+        #
+        # 'restrict_reporting' is about the person the report names;
+        # 'restrict_reporter' is about the one who filed it. Same restriction,
+        # and the same two things always stay open to them: blocking, and
+        # urgent child-safety reports.
         if target_user_id is None:
             return jsonify({"error": "No user named."}), 400
         if not note:
@@ -13129,11 +13167,15 @@ def admin_report_action(public_id):
             db.session.add(UserRestriction(
                 user_id=target_user_id, kind='reporting_restricted',
                 reason='reviewed_abuse', created_at=now))
+        if action == 'restrict_reporter':
+            # The report was false, so what it hid comes back, as on dismiss.
+            _lift_content_holds_of(report, now)
         report.status = 'closed'
-        report.disposition = 'reporting_restricted'
+        report.disposition = ('reporter_restricted' if action == 'restrict_reporter'
+                              else 'reporting_restricted')
         report.reviewed_at = now
 
-    elif action == 'lift_reporting_restriction':
+    elif action in ('lift_reporting_restriction', 'lift_reporter_restriction'):
         if target_user_id is None:
             return jsonify({"error": "No user named."}), 400
         for r in db.session.execute(
@@ -13159,6 +13201,9 @@ def admin_report_action(public_id):
         "status": report.status,
         "disposition": report.disposition,
         "action": action,
+        # True after a dismiss when a different report still hides the content.
+        "content_restricted": bool(
+            report.subject_ref and _is_content_restricted(report.subject_type, report.subject_ref)),
     }), 200
 
 
@@ -13232,7 +13277,7 @@ def list_my_moderation_decisions():
 # creates a 'reporting_restricted' restriction) and using the wrong one
 # silently made reporting restrictions unappealable.
 APPEALABLE_ACTIONS = ('suspend_social', 'remove_from_team', 'restrict_content',
-                      'restrict_reporting')
+                      'restrict_reporting', 'restrict_reporter')
 
 
 @app.route('/api/appeals', methods=['POST'])
@@ -13302,7 +13347,8 @@ def admin_list_appeals():
 _RESTRICTION_STAMP_SLACK = timedelta(seconds=5)
 
 _RESTRICTION_KIND_OF_ACTION = {'suspend_social': 'social_suspended',
-                               'restrict_reporting': 'reporting_restricted'}
+                               'restrict_reporting': 'reporting_restricted',
+                               'restrict_reporter': 'reporting_restricted'}
 
 
 def _live_restrictions_like(action):
@@ -13324,10 +13370,12 @@ def _another_decision_needs(restriction, action):
     the kind, undoing decisions nobody had looked at again (audit 2026-12-22).
     """
     overturned = db.select(Appeal.action_id).where(Appeal.outcome == 'overturned')
+    kind = _RESTRICTION_KIND_OF_ACTION[action.action]
+    same_kind = [a for a, k in _RESTRICTION_KIND_OF_ACTION.items() if k == kind]
     return db.session.execute(
         db.select(ModerationAction.id).where(
             ModerationAction.id != action.id,
-            ModerationAction.action == action.action,
+            ModerationAction.action.in_(same_kind),
             ModerationAction.target_user_id == action.target_user_id,
             ModerationAction.created_at >= restriction.created_at - _RESTRICTION_STAMP_SLACK,
             ModerationAction.id.notin_(overturned)).limit(1)
@@ -13377,7 +13425,7 @@ def admin_decide_appeal(public_id):
 
     still_restricted = False
     if outcome == 'overturned':
-        if action.action in ('suspend_social', 'restrict_reporting'):
+        if action.action in _RESTRICTION_KIND_OF_ACTION:
             for r in _live_restrictions_like(action):
                 if _another_decision_needs(r, action):
                     still_restricted = True

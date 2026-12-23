@@ -4053,6 +4053,10 @@ def check_moderation_operator_can_close_a_report(b: Browser, base: str, app) -> 
           "the reporting restriction says it acts on the reported person", rr)
     check("reported person" in labels.get("lift_reporting_restriction", ""),
           "and so does lifting it", labels.get("lift_reporting_restriction"))
+    check("person who filed it" in labels.get("restrict_reporter", "")
+          and "person who filed it" in labels.get("lift_reporter_restriction", ""),
+          "the pair for a false report says it acts on whoever filed it",
+          labels.get("restrict_reporter"))
 
     # 5. Choose a disposition and write a note.
     b.js("document.getElementById('mod-action-select').value = 'dismiss';"
