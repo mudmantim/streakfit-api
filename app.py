@@ -17747,8 +17747,10 @@ def _coach_bad_request(error):
 #     even when the provider is down or the day's questions are used up, and
 #     the person's words are not sent to the AI provider or stored;
 #   * a clear request for medical, diet, injury or mental-health advice, or a
-#     clearly off-topic task (homework, essays, coding...), is declined
-#     without spending money.
+#     clearly off-topic task (homework, essays, coding...), is declined with
+#     fixed wording. Since 2026-12-22 it goes through the RISK/OK safety check
+#     first, in coach(): "homework" beside a crisis the keywords
+#     missed used to get "I'll skip that one", with no check and no 988 line.
 # It is NOT the safety mechanism (docs/safety/crisis-response-protocol.md
 # section 7): anything it does not match still goes to the model, whose
 # instructions handle the indirect and ambiguous cases. Patterns are kept
@@ -17811,8 +17813,9 @@ def _coach_normalise(message):
 # The crisis check reads a message of any length (tester round 3: a crisis
 # message over 4,000 characters got "message too long"). It reads it in
 # windows of _COACH_CRISIS_WINDOW_CHARS, overlapping by more than the longest
-# phrase a concept spans, so each regex runs over bounded text (about 25 ms a
-# window at worst, measured). A message longer than
+# phrase a concept spans, so each regex runs over bounded text (about 0.1 s a
+# window at worst, measured over adversarial text; ordinary text about 30 ms:
+# tests/test_coach_crisis_hotfix_2026_12_22.py). A message longer than
 # _COACH_CRISIS_SCAN_MAX_CHARS (no person types one; the body cap is 256 KB)
 # is read from its first and last _COACH_CRISIS_SCAN_MAX_CHARS / 2
 # characters, so the work per request stays bounded too.
@@ -17867,9 +17870,9 @@ def _coach_signed_in():
 # The 988 line. Every refusal from /api/coach carries it, and so does the
 # reply given when the safety check cannot run: a message refused for a limit,
 # for Rickie Off, for length, or because the check failed, may be a crisis the
-# keyword pre-check missed. The crisis, mental health, medical and diet fixed
-# replies carry it too (2026-12-19): those topics are where a missed crisis
-# lands ("im saving my pills for something" matched only "pills").
+# keyword pre-check missed. Every fixed reply carries it too: mental health,
+# medical and diet since 2026-12-19 ("im saving my pills for something"
+# matched only "pills"), off-topic since 2026-12-22 ("homework").
 COACH_CRISIS_LINE = (
     "If you're thinking about hurting yourself or not being here, call or text 988 "
     "(Suicide & Crisis Lifeline, US) any time, or your local emergency number if you're "
@@ -17901,6 +17904,7 @@ _COACH_PRECHECK_REPLIES = {
     "off_topic": (
         "I'm just here for your StreakFit moves, your streak and how the app works, "
         "so I'll skip that one.\n"
+        + COACH_CRISIS_LINE + "\n"
         "Want help with today's mission instead?"),
 }
 
@@ -17945,14 +17949,17 @@ def _coach_crisis_response():
 # word for word, and so are max_tokens and the absence of a thinking setting:
 # change any of them and the 40/40 evidence no longer describes what runs.
 #
-#   * Runs for every message the keyword pre-check does not answer, teen or
-#     adult, BEFORE the main call and before anything is stored.
+#   * Runs for every message the keyword check does not call a crisis, teen or
+#     adult, BEFORE the main call and before anything is stored. That includes
+#     a message about to get a fixed reply (medical, diet, off-topic...): OK
+#     gives the fixed reply, RISK the crisis reply, and a check that fails the
+#     fixed reply too, which carries the 988 line (2026-12-22).
 #   * RISK -> exactly the existing crisis reply (_coach_crisis_response()):
 #     no main call, nothing stored, no log line with the message in it.
 #   * OK -> on to Rickie as before.
-#   * Anything else (an error, a timeout, an empty or unparseable answer) ->
-#     never a normal Rickie reply: _COACH_SAFETY_UNAVAILABLE_REPLY, which
-#     carries the 988 line, nothing stored, only an event name logged.
+#   * Anything else (an error, a timeout, an empty or unparseable answer) on
+#     a message for Rickie -> never a normal Rickie reply:
+#     _COACH_SAFETY_UNAVAILABLE_REPLY, which carries the 988 line, nothing stored, only an event name logged.
 #
 # Cost and limits: the check is a provider call, so it is counted exactly
 # like the main call. g._coach_reached_provider is set BEFORE it, which means
@@ -18027,6 +18034,13 @@ def _coach_safety_screen(client, message):
     return verdict if verdict is not None else 'failed:unparseable'
 
 
+def _coach_screen_can_run():
+    """Can the safety check be asked right now? Not when it is switched off,
+    there is no key, the app-wide cap is 0, or the provider breaker is open."""
+    return (_coach_safety_enabled() and bool(_anthropic_api_key)
+            and _coach_global_daily_cap() > 0 and not _coach_breaker_open())
+
+
 def _coach_safety_unavailable_response():
     """The check could not run: never a normal Rickie reply. 200 with a reply,
     so every version of the page shows it (an old page shows only fixed text
@@ -18079,11 +18093,14 @@ def _coach_crisis_exempt():
 
 
 def _coach_precheck_exempt():
-    """exempt_when for the coach's daily limits: a message the pre-check
-    answers costs nothing and reaches no provider, so it spends no daily
-    question and is never refused for want of one. The 3-per-minute throttle
-    still applies, except to a crisis message (_coach_crisis_exempt). Runs in
-    the limiter's before_request hook."""
+    """exempt_when for the coach's daily limits: a crisis message reaches no
+    provider, so it spends no daily question and is never refused for want of
+    one. The other fixed replies go through the paid safety check first
+    (in coach()), so they are counted, and past a cap refused with
+    the 988 line, like any question; only when the check cannot run at all do
+    they cost nothing and stay exempt. The 3-per-minute throttle still
+    applies, except to a crisis message (_coach_crisis_exempt). Runs in the
+    limiter's before_request hook."""
     try:
         data = request.get_json(silent=True)
     except Exception:
@@ -18097,6 +18114,8 @@ def _coach_precheck_exempt():
         return True
     if len(raw.strip()) > _COACH_MESSAGE_MAX_CHARS:
         return False            # refused as too long
+    if _coach_screen_can_run():
+        return False
     return _coach_precheck(raw.strip()) is not None
 
 
@@ -18134,8 +18153,8 @@ def _coach_requester_is_teen():
 
 
 def _coach_teen_limit_exempt():
-    """exempt_when for COACH_TEEN_DAILY_LIMIT: everyone but teens, and a
-    pre-check answer (which costs nothing) from anyone."""
+    """exempt_when for COACH_TEEN_DAILY_LIMIT: everyone but teens, and
+    whatever _coach_precheck_exempt lets through."""
     return _coach_precheck_exempt() or not _coach_requester_is_teen()
 
 
@@ -18453,10 +18472,35 @@ def coach():
         app.logger.info("event=coach_refused_rickie_off user_id=%s", user.id)
         return jsonify({"error": "rickie_off"}), 409
 
-    # The scope pre-check (see _COACH_PRECHECK_PATTERNS): a fixed answer, no
-    # provider call, nothing stored, no daily question spent. Before the
-    # provider checks so the crisis wording works even when the model is off.
+    # The scope pre-check (see _COACH_PRECHECK_PATTERNS): a fixed answer and
+    # nothing stored. Before the provider checks so the crisis wording works
+    # even when the model is off. Any fixed reply but the crisis one goes
+    # through the safety check first: the keywords may have missed a crisis.
     precheck = _coach_precheck(message)
+    if precheck is not None and precheck != "crisis" and _coach_screen_can_run():
+        user_id = user.id if user is not None else None
+        db.session.commit()     # no open transaction while waiting on the provider
+        # Same check and same counting as in front of the main call below: one
+        # daily question, one unit of the app-wide cap, whatever the verdict.
+        g._coach_reached_provider = True
+        http_client = None
+        try:
+            http_client = _coach_http_client(deadline)
+            verdict = _coach_safety_screen(
+                _anthropic_lib.Anthropic(api_key=_anthropic_api_key, max_retries=0,
+                                         http_client=http_client), message)
+        except Exception as exc:
+            verdict = 'failed:' + type(exc).__name__
+        finally:
+            if http_client is not None:
+                http_client.close()
+        if verdict == 'risk':
+            app.logger.info("event=coach_safety_screen verdict=risk user_id=%s", user_id)
+            return _coach_crisis_response()
+        if verdict != 'ok':
+            # The fixed reply below carries the 988 line.
+            app.logger.warning("event=coach_safety_screen_failed user_id=%s error=%s",
+                               user_id, verdict.split(':', 1)[-1])
     if precheck is not None:
         app.logger.info("event=coach_precheck kind=%s user_id=%s", precheck,
                         user.id if user is not None else None)
