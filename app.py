@@ -14120,7 +14120,16 @@ _SENSITIVE_VETO = re.compile(
 _COACH_NOTE_MAX_PER_SLOT = 4
 
 
-_NEGATION = re.compile(r"\b(not|no more|never|avoid|hate|can'?t|cannot|don'?t|won'?t)\b", re.I)
+_NEGATION = re.compile(r"\b(not|no more|never|avoid|hate|can'?t|cannot|unable|don'?t|won'?t)\b", re.I)
+# "... but I can't do it anymore": a refusal that points back instead of naming
+# the movement. It has to end there, or give its reason: "I can't wait for it"
+# and "I can't do it every day" are not refusals.
+_REFUSES_THAT = re.compile(
+    r"\b(?:can'?t|cannot|can not|not able to|unable to)"
+    r"(?:\s+(?:really|even|actually|physically))?"
+    r"(?:\s+(?:do|manage|handle)\s+(?:it|that|this|them|those))?"
+    r"(?:\s+(?:any ?more|any longer|right now|now|today|at the moment|at all|these days|yet))?"
+    r"(?:\W*$|\s+(?:because|cause|cos|since|due to|until)\b)", re.I)
 _CLAUSE_BREAK = re.compile(r"[.,;!?\n]+|\b(?:but|although|though|however)\b|\band (?=i\b|i'|can'?t|don'?t|not\b)", re.I)
 _COACH_NOTE_WORDS = re.compile(r"\b(" + "|".join(
     re.escape(w) for slot in COACH_NOTE_TAXONOMY.values() for words in slot.values() for w in words)
@@ -14135,7 +14144,8 @@ def _coach_note_clauses(text):
     every movement in it: "I love running but I can't do jumping" used to be
     remembered as avoiding both. A clause with no cue of its own ("Jumping? I
     can't do it") takes the next clause's when that one names no movement or
-    time, and otherwise the one before it.
+    time, and otherwise the one before it. A refusal that points back ("...
+    but I can't do it anymore") is the cue for the last movement named.
     """
     if not (_LIKE_CUE.search(text) and _NEGATION.search(text)):
         return [(text, text)]
@@ -14144,6 +14154,11 @@ def _coach_note_clauses(text):
            for c in parts]
     out = []
     for i, words in enumerate(parts):
+        if _REFUSES_THAT.search(words) and not _COACH_NOTE_WORDS.search(words):
+            named = [j for j, (_, w) in enumerate(out) if _COACH_NOTE_WORDS.search(w)]
+            if named:
+                out[named[-1]] = ("I can't", out[named[-1]][1])
+                continue
         cue = own[i]
         if cue is None and i + 1 < len(parts) and own[i + 1] and not _COACH_NOTE_WORDS.search(parts[i + 1]):
             cue = own[i + 1]
