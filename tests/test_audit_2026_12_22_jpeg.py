@@ -83,3 +83,29 @@ def test_a_dangling_ff_at_the_end_is_not_doubled_into_a_marker():
 def test_cleaning_twice_changes_nothing():
     once, _w, _h = sanitize_jpeg(_progressive(between=EXIF))
     assert sanitize_jpeg(once)[0] == once
+
+
+# --- Second review, 2026-12-24, PHOTO-01: the size that is checked is the size
+# that is drawn. Every frame header replaced the one before it and only the last
+# was checked, so a small one added at the end let any size through.
+
+def _sof(width, height, marker=0xC0):
+    return _seg(marker, struct.pack(">BHHB", 8, height, width, 1) + b"\x01\x11\x00")
+
+
+@pytest.mark.parametrize("marker", [0xC0, 0xC2])
+@pytest.mark.parametrize("raw", [
+    b"\xff\xd8" + _sof(4100, 64) + DHT + SOS + SCAN1 + b"%s" + EOI,       # after the picture
+    b"\xff\xd8" + _sof(60000, 60000) + DHT + SOS + SCAN1 + b"%s" + DHT + SOS + SCAN2 + EOI,
+    b"\xff\xd8" + _sof(4100, 64) + b"%s" + DHT + SOS + SCAN1 + EOI,       # before it
+], ids=["after-the-scan", "between-scans", "before-the-scan"])
+def test_a_second_frame_header_cannot_hide_the_real_size(raw, marker):
+    with pytest.raises(PhotoRejected):
+        sanitize_jpeg(raw.replace(b"%s", _sof(64, 64, marker)))
+
+
+def test_a_photo_with_one_frame_is_still_accepted():
+    """Passed before the fix too: baseline and progressive, one header each."""
+    for marker in (0xC0, 0xC2):
+        raw = b"\xff\xd8" + _sof(1080, 1350, marker) + DHT + SOS + SCAN1 + DHT + SOS + SCAN2 + EOI
+        assert sanitize_jpeg(raw) == (raw, 1080, 1350)

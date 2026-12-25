@@ -8474,7 +8474,9 @@ def sanitize_jpeg(raw):
         payload = raw[i + 2: i + seg_len]
 
         if marker in _JPEG_SOF_MARKERS:
-            if len(payload) < 5:
+            # One frame, one size. A second header would replace the size
+            # checked below while a phone still draws the first.
+            if len(payload) < 5 or width is not None:
                 raise PhotoRejected("that image is damaged or not a JPEG")
             height = (payload[1] << 8) | payload[2]
             width = (payload[3] << 8) | payload[4]
