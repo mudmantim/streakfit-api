@@ -14,8 +14,10 @@ from app import (
     UserRestriction, db,
 )
 from conftest import auth_headers, register_and_login
+from test_tester_round2_fixes import ADULT, TEEN, _h, _person
 
 ADMIN = {'X-Admin-Secret': 's3cret-value'}
+pytestmark = pytest.mark.usefixtures('postgres_string_lengths')
 
 
 @pytest.fixture(autouse=True)
@@ -154,10 +156,11 @@ def test_the_block_holds_when_they_come_back(client, team):
     _say(client, adult, t['id'], 'before leaving')
     adult_id = _uid(client, adult)
     _leave(client, adult, t['id'])
-    _block(client, kid, adult_id)
-    client.post(f"/api/teams/{t['id']}/join", json={'code': t['invite_code']},
-                headers=auth_headers(adult))
-    _say(client, adult, t['id'], 'back again')
+    assert _block(client, kid, adult_id).status_code == 204
+    assert client.post(f"/api/teams/{t['id']}/join", json={'code': t['invite_code']},
+                       headers=auth_headers(adult)).status_code == 200
+    assert _say(client, adult, t['id'], 'back again').status_code == 201
+    assert 'back again' in [m['body'] for m in _thread(client, owner, t['id'])]
     assert 'back again' not in [m['body'] for m in _thread(client, kid, t['id'])]
 
 
@@ -367,3 +370,41 @@ def test_a_reporting_restriction_ends_on_its_date(client, team):
     assert _report(client, kid, category='spam', subject_type='user',
                    reported_user_id=_uid(client, adult), team_id=t['id']).status_code == 201
     assert db.session.query(UserBlock).count() == 0
+
+
+# --- TEST-01: children's reports were not tested with the age policy on -------
+
+@pytest.mark.parametrize('band', [TEEN, appmod.AGE_CHILD])
+@pytest.mark.parametrize('category,subject', [
+    ('child_safety', 'message'), ('child_safety', 'user'), ('threats', 'message')])
+def test_test01_a_teen_and_a_locked_child_can_report_and_block(
+        client, monkeypatch, band, category, subject):
+    """Passed as soon as it was written: nothing tested it. It fails when
+    create_report or create_block leaves _CHILD_LOCK_ALLOWED_ENDPOINTS."""
+    monkeypatch.setenv('STREAKFIT_AGE_POLICY', 'enforce')
+    owner, adult, kid = _person(ADULT, 'k_owner'), _person(ADULT, 'k_adult'), _person(TEEN, 'k_kid')
+    tid = client.post('/api/teams', json={'name': 'K'}, headers=_h(owner)).get_json()['team']['id']
+    for u in (adult, kid):
+        db.session.add(TeamMembership(team_id=tid, user_id=u.id))
+    db.session.commit()
+    said = client.post(f'/api/teams/{tid}/messages', json={'body': 'awful'}, headers=_h(adult))
+    assert said.status_code == 201
+    kid.age_band = band                 # a child cannot sign up, only be recorded as one
+    db.session.commit()
+
+    about = ({'subject_ref': said.get_json()['message_id']} if subject == 'message'
+             else {'reported_user_id': adult.id, 'team_id': tid})
+    r = client.post('/api/reports', json={'category': category, 'subject_type': subject, **about},
+                    headers=_h(kid))
+
+    assert r.status_code == 201, r.get_json()
+    assert Report.query.one().reporter_user_id == kid.id
+    assert ContentRestriction.query.count() == (category == 'child_safety' and subject == 'message')
+    assert client.put(f'/api/blocks/{adult.id}', headers=_h(kid)).status_code == 204
+    assert [b['user_id'] for b in client.get('/api/blocks', headers=_h(kid)).get_json()] == [adult.id]
+
+
+def test_test01_the_child_lock_leaves_every_safety_route_open():
+    assert {'create_report', 'create_block', 'list_blocks', 'delete_block', 'create_appeal',
+            'list_my_appeals', 'list_my_moderation_decisions'} \
+        <= appmod._CHILD_LOCK_ALLOWED_ENDPOINTS
