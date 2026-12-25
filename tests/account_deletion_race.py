@@ -425,8 +425,10 @@ def main():
     # 12. a legal hold on a closed report about a team, naming neither its owner
     # nor anyone the owner's deletion locks. An audit (2026-12-22, app_part15 #2)
     # said the hold could land mid-deletion and its material be destroyed. It
-    # cannot: the hold's own audit row references the team, which the deletion
-    # holds FOR UPDATE. These two pin that.
+    # cannot. Since 2026-12-24 (RACE-02) every operator write on a report locks
+    # the people, then the team, then the report: the order the deletion takes.
+    # It used to lock the report first and reach for the team last, which could
+    # deadlock with the deletion doing the opposite.
     def solo_team_with_old_report():
         owner, oh = person('solo')
         x, _ = person('wasin')
@@ -456,10 +458,25 @@ def main():
     oh, tid, pid = solo_team_with_old_report()
     b1, b2, waited = race(A, delete_me(oh), hold(pid))
     with A.app.app_context():
-        # The operator is told it did not work (503: try again) or that it did
-        # on a report whose team is gone; never "held" over a deletion after it.
+        # The hold waits on the team, then stands on a report whose team is
+        # gone; never "held" over a deletion after it, and no deadlock.
         check('12b deletion first: the hold waited, and did not land in the middle',
-              waited and _status(b1) == 200 and _status(b2) in (200, 503)
+              waited and (_status(b1), _status(b2)) == (200, 200)
+              and db.session.get(A.Team, tid) is None, (waited, _status(b1), _status(b2)))
+
+    # 12c. the same with an operator decision on that report instead of a hold.
+    oh, tid, pid = solo_team_with_old_report()
+    b1, b2, waited = race(A, delete_me(oh), dismiss(pid))
+    with A.app.app_context():
+        r = A.Report.query.filter_by(public_id=pid).one()
+        check('12c deletion first: the decision waited, then stood without the team',
+              waited and (_status(b1), _status(b2)) == (200, 200) and r.team_id is None
+              and db.session.get(A.Team, tid) is None, (waited, _status(b1), _status(b2)))
+    oh, tid, pid = solo_team_with_old_report()
+    b1, b2, waited = race(A, dismiss(pid), delete_me(oh))
+    with A.app.app_context():
+        check('12d decision first: the deletion waited, then both succeeded',
+              waited and (_status(b1), _status(b2)) == (200, 200)
               and db.session.get(A.Team, tid) is None, (waited, _status(b1), _status(b2)))
 
     print(json.dumps(results, indent=1))

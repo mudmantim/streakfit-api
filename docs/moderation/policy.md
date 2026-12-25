@@ -130,6 +130,11 @@ reach.
 | `suspend_social` | cannot post chat, photos or challenges **anywhere** | daily mission, streak, XP, acorns, Brain Boost, Side Quests, *and they can still see their team* |
 | `remove_from_team` | one membership row deleted | every other team, and all progress |
 
+An owner who is removed from their own team can no longer run it: no invite
+code, no join requests, no removing people, no handing it on. The team keeps
+its owner on record and works for everybody else, but nobody can approve a
+join or remove a member until it has a new owner.
+
 **Progress is never touched by any moderation path.** "Never punish who showed
 up" applies to somebody being moderated too — a suspended person keeps their
 streak and can still do today's mission.

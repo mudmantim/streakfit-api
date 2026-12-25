@@ -9999,6 +9999,9 @@ def join_team(team_id):
                 db.session.commit()
             except IntegrityError:
                 db.session.rollback()
+        elif _join_request_was_answered(exists):
+            exists.created_at = datetime.utcnow()       # a new request, on the old row
+            db.session.commit()
         return jsonify(_JOIN_PENDING_BODY | {"team_id": team_id}), 202
 
     _admit_member(team_id, user_id)
@@ -10019,6 +10022,20 @@ _JOIN_PENDING_BODY = {
     "pending": True,
     "message": "Request sent. The team's owner will let you in.",
 }
+
+
+def _join_request_was_answered(req):
+    """Did this person join the team after asking?
+
+    Joining or leaving drops the request now, but until 2026-12-24 it was left
+    behind, and approving such a row put somebody back in a team they had left
+    without their asking again (DB-03)."""
+    return db.session.execute(
+        db.select(TeamMoment.id).where(
+            TeamMoment.team_id == req.team_id, TeamMoment.subject_user_id == req.user_id,
+            TeamMoment.moment_type == 'member_joined',
+            TeamMoment.occurred_at >= req.created_at).limit(1)
+    ).first() is not None
 
 
 def _drop_join_request(team_id, user_id):
@@ -10089,6 +10106,19 @@ def _pending_join_request_count(team_id):
     ).scalar() or 0
 
 
+def _may_run_team(team, user_id):
+    """Is this person the team's owner AND still in it?
+
+    An owner can be out of the team they own: moderation removed them, or they
+    left before owners had to hand a team on. The owner's powers used to look
+    only at created_by_user_id, so a removed owner could take a new invite code
+    and walk back in (PR-04, 2026-12-24)."""
+    return team.created_by_user_id == user_id and db.session.execute(
+        db.select(TeamMembership.id).where(TeamMembership.team_id == team.id,
+                                           TeamMembership.user_id == user_id)
+    ).first() is not None
+
+
 @app.route('/api/teams/<int:team_id>/join-requests', methods=['GET'])
 @jwt_required()
 @requires_capability(CAP_TEAMS)
@@ -10098,7 +10128,7 @@ def list_join_requests(team_id):
     team = db.session.get(Team, team_id)
     if team is None:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     rows = db.session.execute(
         db.select(TeamJoinRequest).where(TeamJoinRequest.team_id == team_id)
@@ -10162,7 +10192,7 @@ def decide_join_request(team_id, request_id):
     team = _lock_open_team(team_id)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     suspended = _require_social_privileges(user_id)
     if suspended:
@@ -10205,6 +10235,9 @@ def decide_join_request(team_id, request_id):
     if already is not None:
         db.session.commit()
         return jsonify({"message": "Already a member"}), 200
+    if _join_request_was_answered(req):
+        db.session.commit()         # it goes; they have not asked since
+        abort(404)
     count_cap = _user_team_count_cap(requester)
     if count_cap is not None and db.session.execute(
             db.select(db.func.count(TeamMembership.id))
@@ -10408,7 +10441,7 @@ def remove_team_member(team_id, member_user_id):
     team = _lock_open_team(team_id)     # empty reads as deleted (PR #23 D1)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     # Owner decision #1, P7: a suspended owner KEEPS the team (suspension is
     # reversible and can be appealed) but cannot use its admin powers while
@@ -10482,7 +10515,7 @@ def transfer_team_ownership(team_id):
     team = _lock_open_team(team_id)     # empty reads as deleted (PR #23 D1)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     if locked[new_owner] is None or new_owner not in _team_member_ids_in_order(team_id):
         return jsonify({"error": "new_owner_not_a_member",
@@ -10511,7 +10544,7 @@ def rotate_team_invite(team_id):
     team = _lock_open_team(team_id)     # empty reads as deleted (PR #23 D1)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
 
     suspended = _require_social_privileges(user_id)
@@ -11158,6 +11191,12 @@ def get_team_messages(team_id):
 def post_team_message(team_id):
     user_id = int(get_jwt_identity())
 
+    # The person's lock before the checks: whoever removes or suspends somebody
+    # holds it, so nothing of theirs lands after "removed" was answered
+    # (RACE-01, 2026-12-24).
+    if _lock_user(user_id) is None:
+        abort(404)
+
     membership = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
     ).scalar_one_or_none()
@@ -11171,8 +11210,6 @@ def post_team_message(team_id):
     # Ownerless teams are read-only (owner decision #1, P4-safety (b)). The
     # person, then the team FOR SHARE: the global lock order, and a change to
     # ownerless cannot land between this check and the insert.
-    if _lock_user(user_id) is None:
-        abort(404)
     read_only = _refuse_if_team_read_only(team_id)
     if read_only:
         return read_only
@@ -11261,6 +11298,19 @@ def create_team_challenge(team_id):
         return jsonify({"error": "User not found"}), 404
     if target_user_id is not None and target_user_id not in alive:
         db.session.rollback()
+        return jsonify({"error": "not_a_team_member"}), 400
+    # Again under the locks: either of them may have been removed, suspended or
+    # blocked while this waited (RACE-01, 2026-12-24).
+    still_in = set(db.session.execute(
+        db.select(TeamMembership.user_id).where(
+            TeamMembership.team_id == team_id, TeamMembership.user_id.in_(alive))).scalars())
+    if user_id not in still_in:
+        return jsonify({"error": "Forbidden"}), 403
+    suspended = _require_social_privileges(user_id)
+    if suspended:
+        return suspended
+    if target_user_id is not None and (target_user_id not in still_in
+                                       or _is_blocked_between(user_id, target_user_id)):
         return jsonify({"error": "not_a_team_member"}), 400
     # Read-only when ownerless (owner decision #1); after the people's locks.
     read_only = _refuse_if_team_read_only(team_id)
@@ -11526,6 +11576,10 @@ def upload_team_photo(team_id):
     """
     user_id = int(get_jwt_identity())
 
+    # The person's lock before the checks, as in post_team_message.
+    if _lock_user(user_id) is None:
+        abort(404)
+
     membership = db.session.execute(
         db.select(TeamMembership).where(
             TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
@@ -11539,8 +11593,6 @@ def upload_team_photo(team_id):
 
     # Read-only when ownerless (owner decision #1): the person, then the team
     # FOR SHARE, before the upload is even read.
-    if _lock_user(user_id) is None:
-        abort(404)
     read_only = _refuse_if_team_read_only(team_id)
     if read_only:
         return read_only
@@ -15993,6 +16045,11 @@ def _load_report_for_action(public_id):
     # while the reporter is deleting could land after their deletion planned
     # and before it cut their link -- the hold would then not hold.
     _lock_moderation_subjects(report.reporter_user_id, report.reported_user_id)
+    # Then the team, before the report: the order a team's deletion takes. The
+    # audit row references the team, so locking the report first could deadlock
+    # with it (RACE-02, 2026-12-24). A team deleted meanwhile reads as NULL below.
+    if report.team_id is not None:
+        _lock_team(report.team_id)
     return db.session.execute(
         db.select(Report).where(Report.id == report.id).with_for_update()
         .execution_options(populate_existing=True)).scalar_one()

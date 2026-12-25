@@ -76,6 +76,8 @@ SCENARIOS = [
     'Y6_join_backstop_executed',
     'Y7a_decline_during_approve',
     'Y7b_rotate_during_approve',
+    'Y8a_removal_then_message',
+    'Y8b_removal_then_challenge',
     'S1_ease_holds_then_stale_tap',
     'S2_completion_holds_then_ease',
     'S3a_get_stores_mission_then_skill_change',
