@@ -5065,6 +5065,14 @@ async function handleRegister(event) {
 function _resetAccountState() {
     currentUser = null;
     blockedUserIds = [];
+
+    // The conversation belongs to the expired or signed-out account.
+    _coachHistory = [];
+    _coachOpenerShown = false;
+    if (_coachThread) _coachThread.textContent = '';
+    if (_coachInput) _coachInput.value = '';
+    if (_coachPanel) _coachPanel.hidden = true;
+
     document.body.classList.remove('rickie-off');
 
     isGuest = false;
@@ -9443,17 +9451,28 @@ async function _sendCoachMessage(message, context) {
     var historyToSend = _coachHistory.slice(-8);
     var result = await api('/api/coach', 'POST', { message: message, context: context, history: historyToSend });
 
-    _coachThread.removeChild(loadingEl);
+    // Account reset may already have cleared the thread.
+    loadingEl.remove();
     _coachInput.disabled   = false;
     _coachSendBtn.disabled = false;
 
+    var fallbackLine = 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) or your local emergency number, and tell a trusted adult.';
+    if (!result) {
+        // api() switched to auth. Only generic guidance belongs on that screen.
+        showTab('login');
+        setError('login-error', 'Session expired. Please log in again. ' + fallbackLine);
+        document.getElementById('login-error').scrollIntoView({ block: 'nearest' });
+        return;
+    }
+
     // Every refusal carries the 988 line (crisis_line): a refused message may
     // be a crisis the keyword pre-check missed. Shown under the refusal text.
-    var crisisLine = (result && result.status !== 200 && result.data && typeof result.data.crisis_line === 'string')
+    var crisisLine = (result.status !== 200 && result.data && typeof result.data.crisis_line === 'string')
         ? result.data.crisis_line : '';
-    if (!result || result.status === 0) {
-        _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.\n'
-            + 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) or your local emergency number, and tell a trusted adult.');
+    if (result.status === 0 || (result.status === 200 &&
+            (!result.data || typeof result.data.reply !== 'string' || !result.data.reply.trim()))) {
+        _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
+        crisisLine = fallbackLine;
     } else if (result.status === 409 && result.data && result.data.error === 'rickie_off') {
         // Turned off on another device while this panel was open.
         _appendCoachMsg('coach', 'Rickie is turned off for this account. You can turn him back on in Settings.');
