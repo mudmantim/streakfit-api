@@ -13877,6 +13877,10 @@ def _validate_display_name(value):
     if len(cleaned) > _DISPLAY_NAME_MAX:
         return False, (f"That name is a bit long — {_DISPLAY_NAME_MAX} characters "
                        f"or fewer, please.")
+    # Teammates and Rickie would see it, and nobody who can help would. The
+    # page shows this answer word for word.
+    if _coach_is_crisis(cleaned):
+        return False, "We can't use that as your name. " + COACH_CRISIS_LINE
     if "@" in cleaned:
         return False, ("An email address isn't a good fit here — this is what "
                        "Rickie calls you out loud.")
@@ -13915,6 +13919,10 @@ def _safe_display_name(user):
     # Anthropic as the person's name. Only a display name the person set
     # themselves, and only when it looks like a name.
     if not chosen or len(chosen) > 40 or _UNSAFE_NAME.search(chosen):
+        return None
+    # A name saved before _validate_display_name refused these. The safety
+    # check reads the message, never the name, so it stays out of the prompt.
+    if _coach_is_crisis(chosen):
         return None
     return chosen
 
