@@ -1154,12 +1154,13 @@ async function _loadTeamInfo(teamId) {
 
     var result = await api('/api/teams/' + teamId);
 
-    // Panel may have been closed or reopened for a different team by now.
-    if (_teamPanelTeamId !== teamId) return;
+    // Panel may have been closed or reopened for a different team, or by the
+    // next account (null), by now.
+    if (!result || _teamPanelTeamId !== teamId) return;
 
     _teamPanelInfo.innerHTML = '';
 
-    if (!result || result.status !== 200) {
+    if (result.status !== 200) {
         var err = document.createElement('p');
         err.className = 'error';
         err.textContent = "Couldn't load team info.";
@@ -1446,7 +1447,8 @@ async function refreshModerationVisibility() {
     var row = document.getElementById('settings-row-moderation');
     if (!row) return;
     var res = await api('/api/moderation/decisions');
-    var has = res && res.status === 200 && Array.isArray(res.data) && res.data.length > 0;
+    if (!res) return;                      // for the previous account
+    var has = res.status === 200 && Array.isArray(res.data) && res.data.length > 0;
     row.hidden = !has;
 }
 
@@ -1487,7 +1489,7 @@ async function openModerationDecisions() {
         (appeals.data || []).forEach(function (a) { byDecision[a.decision_id] = a; });
     }
 
-    if (!decisions) return;                // signed out while loading
+    if (!decisions || !appeals) return;    // signed out during either request
     if (decisions.status !== 200) {
         // Not "no decisions": there may be one, and it can be appealed.
         var failed = document.createElement('p');
@@ -2250,13 +2252,14 @@ async function _loadTeamMessages(teamId) {
 
     var result = await api('/api/teams/' + teamId + '/messages');
 
-    // The panel may have been closed (or reopened for a different team)
-    // before this resolved -- don't paint stale messages into it.
-    if (_teamPanelTeamId !== teamId) return;
+    // The panel may have been closed (or reopened for a different team, or by
+    // the next account: null) before this resolved -- don't paint stale
+    // messages into it.
+    if (!result || _teamPanelTeamId !== teamId) return;
 
     _teamPanelThread.innerHTML = '';
 
-    if (!result || result.status !== 200) {
+    if (result.status !== 200) {
         var errWrap = document.createElement('div');
         errWrap.className = 'teams-error-state';
         var errMsg = document.createElement('p');
@@ -2784,6 +2787,9 @@ async function _sendTeamMessage(body) {
     if (pending) pending.classList.add('is-sending');
 
     var result = await api('/api/teams/' + teamId + '/messages', 'POST', { body: body });
+    // The account changed meanwhile, so the box and button may be the next
+    // person's by now, in the same team.
+    if (!result) return;
 
     _teamPanelSendBtn.disabled = false;
 
@@ -2791,7 +2797,7 @@ async function _sendTeamMessage(body) {
 
     if (pending) pending.remove();
 
-    if (!result || result.status !== 201) {
+    if (result.status !== 201) {
         var errEl = document.createElement('p');
         errEl.className = 'team-msg-send-error';
         errEl.textContent = "Couldn't send — try again.";
@@ -4723,6 +4729,8 @@ async function api(path, method, body) {
                 : 'That did not go through. Try again in a moment.'
         };
     }
+    // Again: the body can arrive long after the headers did.
+    if (epoch !== _accountEpoch) return null;
     if (data && data.refresh_required) _showRefreshPrompt(data.message);
     // The age policy (server-enforced; this only explains a refusal).
     if (res.status === 403 && data && token) {
@@ -5181,6 +5189,8 @@ function _resetAccountState() {
     if (modPanel) { modPanel.hidden = true; modPanel.innerHTML = ''; }
     var modBtn = document.getElementById('btn-moderation-decisions');
     if (modBtn) modBtn.setAttribute('aria-expanded', 'false');
+    var modRow = document.getElementById('settings-row-moderation');
+    if (modRow) modRow.hidden = true;
 
     // Pending UI timers, so nothing from the old session fires into the new.
     if (_displayNameSavedTimer) { clearTimeout(_displayNameSavedTimer); _displayNameSavedTimer = null; }

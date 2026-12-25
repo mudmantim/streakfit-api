@@ -109,6 +109,16 @@ function fetch(url, opts) {
                 } });
                 return settle();
             },
+            // The headers now, the body when the test says so:
+            // const body = await calls[i].headers(200); await body({...});
+            async headers(status) {
+                this.done = true;
+                let arrive;
+                const json = new Promise(r => { arrive = r; });
+                resolve({ status, ok: status < 400, json: () => json });
+                await settle();
+                return data => { arrive(data); return settle(); };
+            },
             fail() { this.done = true; reject(new Error('offline')); return settle(); } });
     });
 }

@@ -234,17 +234,21 @@
             }
             btn.addEventListener('click', function () {
                 if (newDay()) return;      // that button was for yesterday
+                // Do what the button said, not a toggle of what is stored:
+                // another tab may have done this move, or undone it, already.
+                var undo = btn.getAttribute('aria-pressed') === 'true';
                 refresh();
                 var day = state.days[today] || [];
                 var at = day.indexOf(ex.key);
-                if (at >= 0) day.splice(at, 1); else day.push(ex.key);
+                if (undo && at >= 0) day.splice(at, 1);
+                if (!undo && at < 0) day.push(ex.key);
                 if (day.length) state.days[today] = day; else delete state.days[today];
                 keep();
                 paint();
                 renderStats();
                 var all = moves.every(function (m) { return (state.days[today] || []).indexOf(m.key) >= 0; });
                 renderDone(all);
-                if (at < 0) say(all ? 'done' : 'move');
+                if (!undo) say(all ? 'done' : 'move');
             });
             paint();
             list.appendChild(li);
