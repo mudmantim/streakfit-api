@@ -368,7 +368,8 @@ async function loadTeams() {
         updateTeamPaneVisibility(0);
         return;
     }
-    if (!result || result.status !== 200) {
+    if (!result) return;                   // for the previous account
+    if (result.status !== 200) {
         renderTeamsSection({ error: true });
         return;
     }
@@ -2822,7 +2823,8 @@ async function handleExportData() {
 
     var result = await api('/api/me/data');
     if (btn) { btn.disabled = false; btn.textContent = 'Download my data'; }
-    if (!result || result.status !== 200) {
+    if (!result) return;                   // for the previous account
+    if (result.status !== 200) {
         if (btn) btn.textContent = "Couldn't get it";
         return;
     }
@@ -3545,6 +3547,7 @@ function _savePhotoLocally(canvas, sendBtn, objectUrl) {
 
 
 async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
+    var epoch = _accountEpoch;             // this does not go through api()
     var overlay = _composerOverlay;
     function closeMine() { if (_composerOverlay === overlay) _closePhotoComposer(); }
     sendBtn.disabled = true;
@@ -3553,6 +3556,9 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
     var blob = await new Promise(function (resolve) {
         canvas.toBlob(resolve, 'image/jpeg', PHOTO_JPEG_QUALITY);
     });
+    // Signed out meanwhile: the reset closed this composer. Sending now would
+    // use the next person's token, and showing the answer, their panel.
+    if (epoch !== _accountEpoch) return;
     if (!blob) {
         sendBtn.disabled = false;
         sendBtn.textContent = 'Send to team';
@@ -3584,6 +3590,7 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
 
     if (!resp.ok) {
         var problem = await resp.json().catch(function () { return {}; });
+        if (epoch !== _accountEpoch) return;
         sendBtn.disabled = false;
         sendBtn.textContent = 'Send to team';
         var msg = problem.message
@@ -3596,6 +3603,7 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
     }
 
     var message = await resp.json();
+    if (epoch !== _accountEpoch) return;
     closeMine();
 
     var empty = _teamPanelThread && _teamPanelThread.querySelector('.team-panel-empty');
@@ -5192,6 +5200,17 @@ function _resetAccountState() {
     var modRow = document.getElementById('settings-row-moderation');
     if (modRow) modRow.hidden = true;
 
+    // The name field and what was said about it. A refused name can carry the
+    // 988 line, which is nobody else's to see.
+    var nameInput = document.getElementById('display-name-input');
+    if (nameInput) nameInput.value = '';
+    var nameHelp = document.getElementById('display-name-help');
+    if (nameHelp) { nameHelp.textContent = ''; nameHelp.classList.remove('settings-help-error'); }
+    var nameSaved = document.getElementById('display-name-saved');
+    if (nameSaved) { nameSaved.textContent = ''; nameSaved.classList.remove('is-visible', 'is-error'); }
+    var nameBtn = document.getElementById('display-name-save');
+    if (nameBtn) { nameBtn.disabled = false; nameBtn.textContent = 'Save'; }
+
     // Pending UI timers, so nothing from the old session fires into the new.
     if (_displayNameSavedTimer) { clearTimeout(_displayNameSavedTimer); _displayNameSavedTimer = null; }
     if (_rickieReactionHideTimer) { clearTimeout(_rickieReactionHideTimer); _rickieReactionHideTimer = null; }
@@ -5336,11 +5355,8 @@ async function handleDisplayNameChange(value) {
     var btn = document.getElementById('display-name-save');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     var result = await api('/api/me', 'PATCH', { display_name: value });
+    if (!result) return;                   // for the previous account
     if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
-    if (!result) {
-        _showDisplayNameSaved("That didn't reach StreakFit — check your connection.", true);
-        return;
-    }
     if (result.status !== 200) {
         // Say what was wrong and put the box back to the stored value, rather
         // than leaving a rejected string sitting there looking saved.
@@ -8186,13 +8202,14 @@ async function loadChallenges() {
     list.appendChild(loading);
 
     var result = await api('/api/challenges');
+    if (!result) return;                   // for the previous account
 
     list.innerHTML = ''; // safe: content added via createElement below
 
     // A failed fetch used to leave this section silently blank -- visually
     // identical to "you have no side quests", so a server error read as an
     // empty state and the user had nothing to retry.
-    if (!result || result.status !== 200) {
+    if (result.status !== 200) {
         var err = document.createElement('div');
         err.className = 'empty-state';
 

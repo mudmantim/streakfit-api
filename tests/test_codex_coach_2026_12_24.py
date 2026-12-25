@@ -25,6 +25,7 @@ extract = appmod._coach_note_extract
     "I love running but can't do it anymore",
     "I love running but my knee is bad so I can't do it",
     "I love running but I can't do it because of my knee",
+    "I love running but I can't do it with my bad knee",
     "I love running but I'm not able to anymore",
     "I love running but I'm unable to do that",
     "I love running. It was my favourite, but I can't do it right now",
@@ -49,12 +50,13 @@ def test_coach01_a_like_with_no_matching_avoid_is_dropped(message):
     ("I love running but I can't believe how slow I am", ['running'], []),
     ("I love running but I can't always do it", ['running'], []),
     ("I love running but I can't do it every day", ['running'], []),
+    ("I love running but I can't do it with my kids around", ['running'], []),
     ("I love running but I can't do jumping", ['running'], ['jumping']),
     ("I love swimming. I love running but I can't do it anymore", ['swimming'], ['running']),
     ("I can't do jumping but I love running", ['running'], ['jumping']),
 ])
 def test_coach01_other_uses_of_cannot_leave_the_like_alone(message, likes, avoids):
-    """All but the seventh passed before the fix too: they guard it."""
+    """All but the eighth passed before the fix too: they guard it."""
     t = extract(message)
     assert (t['activities'], t['avoid_movements']) == (likes, avoids)
 

@@ -148,6 +148,89 @@ def test_pr03_the_decisions_row_goes_with_the_person_who_had_one():
     """ % (DECISION, DECISION))
 
 
+# --- Check of the fixes above: the same leak where api() is not used, or its
+# null was read as "it failed" ------------------------------------------------
+
+PHOTO = TEAM + """
+const photo = (toBlob) => { const b = document.createElement('button');
+    app._sendPhoto(7, { toBlob }, 'caption from A', b, null); return settle(); };
+const blob = new Blob(['x']);
+"""
+
+
+@pytest.mark.parametrize('ending', ["reply(201, { sender_type: 'user', body: 'photo from A' })",
+                                    "reply(429, { message: 'refused, from A' })", "fail()"])
+def test_a_late_photo_answer_never_reaches_the_next_person(ending):
+    run(PHOTO + """
+    await openTeam();
+    await photo(done => done(blob));
+    const late = pending(1, '/photos', 'POST');
+    app.handleLogout(); signIn(2);
+    await openTeam();
+    await late.%s;
+    assert.ok(!document.body.textContent.includes('from A'), document.body.textContent);
+    """ % ending)
+
+
+def test_a_photo_is_never_sent_with_the_next_persons_login():
+    run(PHOTO + """
+    await openTeam();
+    let ready; await photo(done => { ready = done; });
+    app.handleLogout(); signIn(2);
+    ready(blob); await settle();
+    assert.equal(calls.filter(c => c.url.endsWith('/photos') && c.method === 'POST').length, 0);
+    """)
+
+
+def test_a_photo_sent_by_the_person_still_there_shows():
+    """Passed before the fix too."""
+    run(PHOTO + """
+    await openTeam();
+    await photo(done => done(blob));
+    await pending(1, '/photos', 'POST').reply(201, { sender_type: 'user', body: 'my own photo' });
+    assert.ok(app._teamPanelThread.textContent.includes('my own photo'));
+    """)
+
+
+def test_a_refused_name_and_its_988_line_go_with_the_person():
+    """The name answer stayed in Settings after log out, for the next person."""
+    run("""
+    app.handleDisplayNameChange('x'); await settle();
+    await waiting('/api/me', 'PATCH').reply(400, { error: 'call or text 988' });
+    app.handleLogout(); signIn(2);
+    for (const id of ['display-name-help', 'display-name-saved'])
+        assert.equal(document.getElementById(id).textContent, '', id);
+    assert.ok(!document.getElementById('display-name-help').classList.contains('settings-help-error'));
+    """)
+
+
+def test_a_late_name_answer_says_nothing_to_the_next_person():
+    run("""
+    app.handleDisplayNameChange('x'); await settle();
+    const late = waiting('/api/me', 'PATCH');
+    app.handleLogout(); signIn(2);
+    await late.reply(400, { error: 'call or text 988' });
+    assert.equal(document.getElementById('display-name-saved').textContent, '');
+    assert.equal(document.getElementById('display-name-save').disabled, false);
+    """)
+
+
+@pytest.mark.parametrize('load,url,host', [('loadTeams', '/api/teams', 'teams-list'),
+                                           ('loadChallenges', '/api/challenges', 'challenges-list')])
+def test_a_late_list_never_replaces_the_next_persons_list(load, url, host):
+    run("""
+    app.%s(); await settle();
+    const late = waiting('%s');
+    app.handleLogout(); signIn(2);
+    app.%s(); await settle();
+    await waiting('%s').reply(200, []);
+    const before = document.getElementById('%s').textContent;
+    await late.reply(200, []);
+    assert.ok(!before.includes("Couldn't"), before);
+    assert.equal(document.getElementById('%s').textContent, before);
+    """ % (load, url, load, url, host, host))
+
+
 # --- KIDS-01: a tap does what the button said ---------------------------------
 
 def test_kids01_tapping_i_did_it_never_takes_a_move_away():

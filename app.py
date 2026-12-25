@@ -11301,8 +11301,8 @@ def create_team_challenge(team_id):
     if target_user_id is not None and target_user_id not in alive:
         db.session.rollback()
         return jsonify({"error": "not_a_team_member"}), 400
-    # Again under the locks: either of them may have been removed, suspended or
-    # blocked while this waited (RACE-01, 2026-12-24).
+    # Again under the locks: either of them may have been removed, suspended,
+    # blocked or locked as a child while this waited (RACE-01, 2026-12-24).
     still_in = set(db.session.execute(
         db.select(TeamMembership.user_id).where(
             TeamMembership.team_id == team_id, TeamMembership.user_id.in_(alive))).scalars())
@@ -11312,7 +11312,8 @@ def create_team_challenge(team_id):
     if suspended:
         return suspended
     if target_user_id is not None and (target_user_id not in still_in
-                                       or _is_blocked_between(user_id, target_user_id)):
+                                       or _is_blocked_between(user_id, target_user_id)
+                                       or _child_band_ids({target_user_id})):
         return jsonify({"error": "not_a_team_member"}), 400
     # Read-only when ownerless (owner decision #1); after the people's locks.
     read_only = _refuse_if_team_read_only(team_id)
@@ -14137,7 +14138,9 @@ _REFUSES_THAT = re.compile(
     r"(?:\s+(?:really|even|actually|physically))?"
     r"(?:\s+(?:do|manage|handle)\s+(?:it|that|this|them|those))?"
     r"(?:\s+(?:any ?more|any longer|right now|now|today|at the moment|at all|these days|yet))?"
-    r"(?:\W*$|\s+(?:because|cause|cos|since|due to|until)\b)", re.I)
+    r"(?:\W*$|\s+(?:because|cause|cos|since|due to|until)\b"
+    r"|\s+with (?:my|this|an?)\b(?: \w+){0,2} (?:knees?|ankles?|backs?|hips?|shoulders?|wrists?"
+    r"|foot|feet|legs?|arms?)\b)", re.I)
 _CLAUSE_BREAK = re.compile(r"[.,;!?\n]+|\b(?:but|although|though|however)\b|\band (?=i\b|i'|can'?t|don'?t|not\b)", re.I)
 _COACH_NOTE_WORDS = re.compile(r"\b(" + "|".join(
     re.escape(w) for slot in COACH_NOTE_TAXONOMY.values() for words in slot.values() for w in words)

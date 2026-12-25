@@ -143,6 +143,22 @@ def test_race01_nobody_is_challenged_after_they_are_out(
     assert TeamChallenge.query.count() == 0
 
 
+def test_race01_nobody_is_challenged_after_they_are_locked_as_a_child(
+        client, team, while_waiting_for_the_lock, monkeypatch):
+    owner, kid, adult, t = team
+    kid_id = _uid(client, kid)
+    db.session.query(appmod.User).update({'age_band': 'adult'})
+    db.session.commit()
+    monkeypatch.setenv('STREAKFIT_AGE_POLICY', 'enforce')
+    while_waiting_for_the_lock("UPDATE user SET age_band = 'child' WHERE id = :u", u=kid_id)
+
+    r = _challenge(client, adult, t['id'], target=kid_id)
+
+    assert (r.status_code, r.get_json()) == (400, {'error': 'not_a_team_member'})
+    db.session.expire_all()
+    assert TeamChallenge.query.count() == 0
+
+
 # --- RACE-02: an operator write locked the report before the team ---------------
 
 @pytest.mark.parametrize('path,body', [
