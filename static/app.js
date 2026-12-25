@@ -9535,16 +9535,30 @@ async function _sendCoachMessage(message, context) {
     var historyToSend = _coachHistory.slice(-8);
     var result = await api('/api/coach', 'POST', { message: message, context: context, history: historyToSend });
 
-    if (_coachThread !== thread) return;   // signed out while waiting
-    _coachThread.removeChild(loadingEl);
+    if (!result) {
+        // The login ended while Rickie was being asked, and api() put Log In on
+        // the page. Only generic guidance belongs on that screen, and nothing
+        // once another account has signed in.
+        if (!localStorage.getItem('streakfit_token')) {
+            var loginError = document.getElementById('login-error');
+            var said = loginError.textContent;      // "Session expired...", or nothing after Log out
+            showTab('login');
+            setError('login-error', (said ? said + ' ' : '') + COACH_CRISIS_FALLBACK);
+            loginError.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+    }
+    if (_coachThread !== thread) return;   // signed out while the answer was read
+    loadingEl.remove();
     _coachInput.disabled   = false;
     _coachSendBtn.disabled = false;
 
     // Every refusal shows the 988 line: a refused message may be a crisis the
     // keyword pre-check missed. The server's own wording when it sent one.
-    var crisisLine = (result && result.data && typeof result.data.crisis_line === 'string'
+    var crisisLine = (result.data && typeof result.data.crisis_line === 'string'
         && result.data.crisis_line) || COACH_CRISIS_FALLBACK;
-    if (!result || result.status === 0) {
+    if (result.status === 0 || (result.status === 200 &&
+            (!result.data || typeof result.data.reply !== 'string' || !result.data.reply.trim()))) {
         _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
     } else if (result.status === 409 && result.data && result.data.error === 'rickie_off') {
         // Turned off on another device while this panel was open.

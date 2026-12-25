@@ -17863,30 +17863,22 @@ def _coach_normalise(message):
 # windows of _COACH_CRISIS_WINDOW_CHARS, overlapping by more than the longest
 # phrase a concept spans, so each regex runs over bounded text (about 0.1 s a
 # window at worst, measured over adversarial text; ordinary text about 30 ms:
-# tests/test_coach_crisis_hotfix_2026_12_22.py). A message longer than
-# _COACH_CRISIS_SCAN_MAX_CHARS (no person types one; the body cap is 256 KB)
-# is read from its first and last _COACH_CRISIS_SCAN_MAX_CHARS / 2
-# characters, so the work per request stays bounded too.
+# tests/test_coach_crisis_hotfix_2026_12_22.py). The route already limits
+# the entire body to 256 KB. Scan every window within that limit, including
+# the middle, checking identical windows only once per message.
 _COACH_CRISIS_WINDOW_CHARS = 4000
 _COACH_CRISIS_WINDOW_OVERLAP = 400
-_COACH_CRISIS_SCAN_MAX_CHARS = 32000
+_COACH_CRISIS_SCAN_MAX_CHARS = DEFAULT_MAX_BODY_BYTES
 
 
 def _coach_crisis_windows(message):
     """The pieces of `message` the crisis check reads."""
-    size, step = _COACH_CRISIS_WINDOW_CHARS, _COACH_CRISIS_WINDOW_CHARS - _COACH_CRISIS_WINDOW_OVERLAP
+    size = _COACH_CRISIS_WINDOW_CHARS
+    step = size - _COACH_CRISIS_WINDOW_OVERLAP
     if len(message) <= size:
         return [message]
-    if len(message) <= _COACH_CRISIS_SCAN_MAX_CHARS:
-        parts = [message]
-    else:
-        half = _COACH_CRISIS_SCAN_MAX_CHARS // 2
-        parts = [message[:half], message[-half:]]
-    windows = []
-    for part in parts:
-        for start in range(0, max(1, len(part) - _COACH_CRISIS_WINDOW_OVERLAP), step):
-            windows.append(part[start:start + size])
-    return windows
+    stop = min(len(message), _COACH_CRISIS_SCAN_MAX_CHARS) - _COACH_CRISIS_WINDOW_OVERLAP
+    return list(dict.fromkeys(message[start:start + size] for start in range(0, stop, step)))
 
 
 def _coach_is_crisis(message):
@@ -18049,19 +18041,29 @@ def _coach_safety_model():
 
 
 def _coach_safety_verdict(response):
-    """'risk', 'ok' or None (unparseable). Joins every text block, because
-    the model may put a thinking block first. Any RISK wins; only a bare OK
-    is OK; anything else is None, which the route treats as a failed check."""
+    """Any RISK wins. Accept OK only as a single completed text answer,
+    optionally after thinking blocks, with ASCII whitespace and at most
+    one final period. None makes the normal coaching path fail closed."""
     try:
-        text = ''.join(getattr(b, 'text', '') or '' for b in (response.content or [])
-                       if getattr(b, 'type', 'text') == 'text')
+        blocks = response.content
+        if not isinstance(blocks, list):
+            return None
+        parts = [b.text for b in blocks if getattr(b, 'type', None) == 'text'
+                 and isinstance(getattr(b, 'text', None), str)]
+        text = ''.join(parts)
+        # A warning wins even if the reply was cut off or split across blocks.
+        if any(re.search(r'(?<![a-z])risk(?![a-z])', part, re.I | re.ASCII)
+               for part in (text, *parts)):
+            return 'risk'
+        # Only a completed answer can authorize coaching. Do not discard
+        # numbers, other scripts, unexpected blocks or missing fields.
+        if (response.stop_reason == 'end_turn' and len(parts) == 1
+                and blocks[-1].type == 'text'
+                and all(b.type == 'thinking' for b in blocks[:-1])
+                and text.strip(' \t\r\n') in ('OK', 'OK.')):
+            return 'ok'
     except Exception:
         return None
-    words = re.findall(r'[A-Za-z]+', text.upper())
-    if 'RISK' in words:
-        return 'risk'
-    if words == ['OK']:
-        return 'ok'
     return None
 
 

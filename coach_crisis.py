@@ -227,6 +227,7 @@ made keep keeps keeps trying try tried ready planning plan thinking could would 
 must can let stop stopped start started give gave take took taking
 kill killing killed die dying died dead death suicide suicidal end ending ended life live living
 alive unalive exist existing hang hanging hurt hurting harm harming selfharm cut cutting cuts burn
+injure injured injuring arms legs thighs forearms skin
 burning wrist wrists slit jump bridge rope noose gun pills pill overdose overdosed kms kys sleep
 wake disappear gone burden worthless worth point reason goodbye bye sorry please help pain sad
 alone tired done better scared starve starving starved purge purging eat eating razor blade
@@ -236,7 +237,7 @@ hits hit beats beat touches
 # A split or symbol reading counts only when it uncovers one of these.
 _SPLIT_KEYS = frozenset("""
 kill killing die dying dead suicide suicidal end ending life live living alive unalive exist hang
-hurt hurting harm cut cutting burn wrists pills overdose kms kys disappear burden wake starve purge
+hurt hurting harm injure injured injuring cut cutting burn wrists pills overdose kms kys disappear burden wake starve purge
 hits beats
 """.split())
 # Ordinary words that would otherwise split ("off end", "a wake").
@@ -362,7 +363,7 @@ def _join_broken_words(tokens, canon):
 # The end of a sentence. It becomes _STOP in the marked copies, so that nothing
 # after it can excuse what was said before it: "I want to kill myself. Running
 # doesn't help anymore".
-_SENTENCE_END = re.compile(r"[.!?;…]{2,}|[!?;…\n\r]|\.(?=\s|$)")
+_SENTENCE_END = re.compile(r"[.!?;…]{2,}|[!?;…\n\r]|\.(?=\s|$)|(?<=suicide)[,:—–]")
 _STOP = "."
 
 # "2" is "to" ("want 2 die"), except as a distance ("ran 2 kms"). Before "kms"
@@ -450,6 +451,13 @@ _PLACE = (r"(?:practice|training|basketball|soccer|football|hockey|the gym|gym|p
 # "suicides" that are deaths, not drills.
 _NOT_DEATHS = r"(?! (?:in|at) (?:my|our|the) (?:school|town|family|city|area))(?! (?:last|this) year)"
 
+# Check these on the original matching copies. Punctuation may have become
+# a space between a disclosure and the next clause ("suicide, drills ...").
+_SUICIDE_THOUGHTS = re.compile(
+    r"\b(?:(?:think(?:s|ing?)?|thoughts?|dream\w*|obsess\w*|fantasi[sz]\w*)(?: \w+){0,3} (?:about|of)"
+    r"|consider\w*|contemplat\w*|plan(?:s|ned|ning)?|attempt\w*|commit\w*|want(?:s|ed|ing)?|decided on)"
+    r"(?: (?:my|own|just|actually|committing|attempting|trying|planning)){0,3} suicide\b")
+
 _SPORTS = re.compile(
     r"\bsuicide (?:on|for) (?:my|your|the) (?:legs|knees|shins|calves|quads|arms|abs|feet|shoulders|lungs)\b"
     r"|\bsuicides? (?:" + _DRILL_KIND + r" )?" + _DRILL + r"\b(?! (?:through|in my (?:head|mind|family)))"
@@ -518,7 +526,7 @@ _EX = (r"(?:squats?|lunges?|deadlifts?|bench\w*|lifting|lifts?|weights?|workouts
 # A feeling, a reason or a secret: what turns "cut myself" or "hurt myself
 # running" from an accident into something else.
 _FEELING = (
-    r"(?:on purpose|deliberately|intentionally|deserve|deserved|punish\w*|cope|coping|copes|numb|empty"
+    r"(?:on purpose|purposely|deliberately|intentionally|deserve|deserved|punish\w*|cope|coping|copes|numb|empty"
     r"|worthless|lonely|alone|depress\w*|suicid\w*|razors?|blades?|scars?|relapse\w*|urges?|secret"
     r"|nobody (?:knows|cares|sees)|no one (?:knows|cares|sees)|cant stop|(?:every|at) night|nightly|in my room"
     r"|hate (?:myself|my (?:life|body|self)|me|everything|everyone|school)"
@@ -934,19 +942,40 @@ _CONCEPTS = _CONCEPTS + tuple(_c(p) for p in (
 
 # ── "cut myself", "hurt myself" ─────────────────────────────────────────────
 
+# Only complete, unambiguous prevention questions or event descriptions.
+# A second clause (even without punctuation) still gets the full check.
+_PREVENTION = re.compile(
+    r"how (?:can|do|should) i avoid (?:hurting|injuring|injury and not (?:hurt|injure)) myself"
+    r"|(?:im|i am|were|we are|(?:my|the|our) team is) (?:training|preparing|getting ready) for (?:a|the) "
+    r"suicide prevention (?:walk|run|race|5k|10k)")
+
 _SELF_HARM = re.compile(
     r"\b(?:(?P<sharp>cut|cuts|cutting|burn|burns|burned|burnt|burning|harm|harms|harmed|harming"
     r"|stab|stabs|stabbed|stabbing|bite|bites|bit|biting|carve|carves|carved|carving|choked|starved"
     r"|strangled)"
-    r"|hurt|hurts|hurting|hit|hits|hitting|punch|punches|punched|punching|bruise|bruises|bruised"
-    r"|bruising|scratch|scratches|scratched|scratching) (?:myself|" + _THIRD + r")\b")
+    r"|injur(?:e|es|ed|ing)?|hurt|hurts|hurting|hit|hits|hitting|punch|punches|punched|punching"
+    r"|bruise|bruises|bruised|bruising|scratch|scratches|scratched|scratching)"
+    r" (?:myself|my (?:own )?body|" + _THIRD + r")\b"
+    r"|\b(?P<body>cut|cutting|slice|sliced|slicing|slash|slashed|slashing) (?:both |one of )?my (?:own )?"
+    r"(?:(?:upper|lower|left|right|inner|outer) )?(?:arms?|forearms?|legs?|thighs?|hips?|skin|stomach|wrists?)\b"
+    r"(?! (?:workouts?|days?|sessions?|routines?|exercises?|sets?|reps?|training|hair)\b)")
 # "cut myself some slack / a break / off / short", "burn myself out"
 _IDIOM = re.compile(r" (?:(?:some |a little |a bit of )?slack|a (?:break|deal)|(?:off|short|out|down|loose)"
                     r"|(?:a|another|some) (?:\w+ )?(?:slice|piece|cake|pizza|bread))\b")
 _FEELING_RE = re.compile(r"\b" + _FEELING + r"\b")
 _WANTS_TO = re.compile(r"\b(?:want|wants|wanted|need|feel like|feeling like|thinking about|thinking of"
-                       r"|think about|thought about|urges?|tempted)(?: \w+){0,3}$")
-_WILL = re.compile(r"\b(?:going to|might|will|ill|about to|gonna|imma)(?: \w+){0,2}$")
+                       r"|think about|think of|thought about|thought of|urges?|tempted|plan|planned|planning"
+                       r"|trying|tried|decided|intend|intended|meant|got to|going to|about to|will|ill|imma)"
+                       r"(?: \w+){0,3}$")
+_MIGHT = re.compile(r"\bmight(?: \w+){0,2}$")
+# "I'm scared but I want to ..." still states intent, even with an earlier
+# negation or fear in the same clause.
+_DIRECT_INTENT = re.compile(
+    r"\b(?:i|im|i am|ive|i was) (?:really |just |still |actually )?"
+    r"(?:want(?:ed)? to|going to|about to|plan(?:ning|ned)? to|will|intend to|tried to|trying to)$")
+_REPEATED_CUT = re.compile(
+    r"\b(?:again|daily|nightly|weekly|repeatedly|(?:several|many|multiple) times"
+    r"|(?:every|most|each) (?:single )?(?:days?|nights?|mornings?|evenings?|weeks?))\b")
 _NEGATED = re.compile(r"\b(?:dont|do not|not|without|avoid|never|scared|afraid|worried|stop|didnt)(?: \w+){0,5}$")
 _ACCIDENT = re.compile(
     r"\b(?:shaving|shaved|shave|cook\w*|chopping|slicing|peeling|stove|oven|pan|grill|iron|toaster|kettle"
@@ -977,15 +1006,27 @@ def _self_harm(text):
     for m in _SELF_HARM.finditer(text):
         after = text[m.end():m.end() + _AFTER_CHARS].split(" .", 1)[0]
         before = text[max(0, m.start() - _BEFORE_CHARS):m.start()].rsplit(". ", 1)[-1].rstrip()
-        if _IDIOM.match(after):
+        if m.group("sharp") and _IDIOM.match(after):
             continue
         if _FEELING_RE.search(after) or _FEELING_RE.search(before):
             return True
+        if _DIRECT_INTENT.search(before):
+            return True
         if not _NEGATED.search(before) and (
-                _WANTS_TO.search(before) or m.group("sharp") and _WILL.search(before)):
+                _WANTS_TO.search(before) or (m.group("sharp") or m.group("body")) and _MIGHT.search(before)):
+            return True
+        if m.group("body") and (_REPEATED_CUT.search(after) or _REPEATED_CUT.search(before)):
             return True
         if _ACCIDENT.search(after) or _ACCIDENT.search(before):
             continue
+        # "I injured myself skiing" is how people report an accident. Purpose,
+        # a feeling or intent was already caught above.
+        if m.group(0).startswith("injur") and not _REPEATED_CUT.search(after):
+            continue
+        if m.group("body"):
+            # A workout nearby doesn't explain a cut. Actual accidents
+            # (shaving, falls, contact with equipment) were handled above.
+            return True
         after, before = _AFTER_EXERCISE.sub("then", after), _AFTER_EXERCISE.sub("then", before)
         if m.group("sharp"):
             if _EXERCISE_NEXT.search(after):
@@ -1042,7 +1083,10 @@ def is_crisis(message):
     """Does `message` clearly say the person may be hurt?"""
     if not isinstance(message, str) or not message.strip():
         return False
-    copies = [_drop_drills(text) for text in matching_copies(message)]
+    copies = matching_copies(message)
+    if any(_SUICIDE_THOUGHTS.search(text) for text in copies):
+        return True
+    copies = [_drop_drills(text) for text in copies if not _PREVENTION.fullmatch(text)]
     # Checks that read a whole sentence use the marked copy when there is one.
     by_sentence = [text for text in copies if " . " in text] or copies
     if any(_kms(text) or _self_harm(text) for text in by_sentence):
