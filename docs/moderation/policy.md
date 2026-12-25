@@ -111,6 +111,8 @@ Actions, as `MODERATION_ACTIONS` defines them: `dismiss`, `escalate`,
 2026-12-23). `dismiss` and `restrict_reporter` also lift whatever that report
 had hidden. If a different report still holds the same content it stays hidden,
 and the response says so (`content_restricted: true`).
+A report that was already decided and still hides its content refuses both with
+409 `already_decided`; `unrestrict_content` is the way to show it again.
 
 The queue carries `counts.undelivered_notices` alongside the work itself,
 because a calm queue and a growing undelivered count is what "nobody is being

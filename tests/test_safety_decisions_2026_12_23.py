@@ -26,6 +26,7 @@ from test_audit_2026_12_22_safety import (  # noqa: F401  (fixtures)
 )
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+pytestmark = pytest.mark.usefixtures('postgres_string_lengths')
 
 
 def _bodies(client, tok, tid):

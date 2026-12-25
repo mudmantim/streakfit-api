@@ -5057,6 +5057,8 @@ def verification_self():
             else:
                 wobs = (f"last unattended pass {age_h:.1f}h ago via {run.source}, "
                         f"{run.delivered} delivered, {run.failed} failed")
+                if configured and why_not:
+                    wobs += f"; {why_not}"
             if wstate == "UNKNOWN":
                 wobs += (f"; a worker started {started_ago} ago in this "
                          f"process and has not reported yet")
@@ -12012,6 +12014,19 @@ def _social_suspension_for(user_id):
                                reason='lookup_failed')
 
 
+def _live_restrictions_of(user_id, kind):
+    """This person's restrictions of one kind that are in force now: not lifted,
+    and not past their end date."""
+    return db.session.execute(
+        db.select(UserRestriction).where(
+            UserRestriction.user_id == user_id,
+            UserRestriction.kind == kind,
+            UserRestriction.lifted_at.is_(None),
+            db.or_(UserRestriction.expires_at.is_(None),
+                   UserRestriction.expires_at > datetime.utcnow()))
+    ).scalars().all()
+
+
 def _require_social_privileges(user_id):
     """Returns a (response, status) tuple to return, or None to continue.
 
@@ -12373,15 +12388,7 @@ def create_report():
     # reports. Restricting reporting is already reviewer-established rather
     # than inferred, which is what keeps the remaining categories defensible.
     if category not in AUTO_RESTRICT_CATEGORIES:
-        restricted = db.session.execute(
-            db.select(UserRestriction).where(
-                UserRestriction.user_id == user_id,
-                UserRestriction.kind == 'reporting_restricted',
-                UserRestriction.lifted_at.is_(None),
-                db.or_(UserRestriction.expires_at.is_(None),
-                       UserRestriction.expires_at > datetime.utcnow()))
-        ).scalars().first()
-        if restricted is not None:
+        if _live_restrictions_of(user_id, 'reporting_restricted'):
             return jsonify({
                 "error": "Reporting is paused on your account while a reviewer "
                          "looks at it. Urgent child-safety reports and blocking "
@@ -12970,6 +12977,15 @@ COACH_REPLY_ACTIONS = ('dismiss', 'escalate')
 REPORTER_ACTIONS = ('restrict_reporter', 'lift_reporter_restriction')
 
 
+def _content_holds_of(report):
+    """The unlifted content restrictions this report created."""
+    return db.session.execute(
+        db.select(ContentRestriction).where(
+            ContentRestriction.report_id == report.id,
+            ContentRestriction.lifted_at.is_(None))
+    ).scalars().all()
+
+
 def _lift_content_holds_of(report, now):
     """Lift the content restrictions THIS report created, and only those.
 
@@ -12979,11 +12995,7 @@ def _lift_content_holds_of(report, now):
     unreviewed child_safety hold. The content stays hidden while any unlifted
     row remains, because `_is_content_restricted` asks whether ANY exists.
     """
-    for r in db.session.execute(
-        db.select(ContentRestriction).where(
-            ContentRestriction.report_id == report.id,
-            ContentRestriction.lifted_at.is_(None))
-    ).scalars().all():
+    for r in _content_holds_of(report):
         r.lifted_at = now
 
 
@@ -13051,6 +13063,17 @@ def admin_report_action(public_id):
     # on this one. See docs/moderation/policy.md, OPEN DECISION 7.
     now = datetime.utcnow()
 
+    # Dismissing a report shows what it hid. A closed report that still hides
+    # something was decided that way on purpose, so a second click from a tab
+    # left open must not undo it (MOD-01, 2026-12-24).
+    if action in ('dismiss', 'restrict_reporter') and report.status != 'pending' \
+            and _content_holds_of(report):
+        return jsonify({
+            "error": "This report was already decided and still hides its content. "
+                     "To show it again, use Un-restrict this content (unrestrict_content).",
+            "code": "already_decided",
+        }), 409
+
     if action == 'dismiss':
         # A dismissed report hides nothing (owner decision 2026-12-23). It
         # used to leave the content hidden until a second, separate action.
@@ -13065,12 +13088,7 @@ def admin_report_action(public_id):
         # One restriction per report. If this report already has a live one
         # (the automatic child_safety hold), it stays; a second row would just
         # have to be lifted twice.
-        mine = db.session.execute(
-            db.select(ContentRestriction).where(
-                ContentRestriction.report_id == report.id,
-                ContentRestriction.lifted_at.is_(None))
-        ).scalars().first()
-        if mine is None:
+        if not _content_holds_of(report):
             db.session.add(ContentRestriction(
                 report_id=report.id,
                 subject_type=report.subject_type, subject_ref=report.subject_ref,
@@ -13084,7 +13102,7 @@ def admin_report_action(public_id):
         still_held = _is_content_restricted(report.subject_type, report.subject_ref)
         report.status = 'closed'
         report.disposition = ('content_allowed' if not still_held
-                              else 'content_allowed_other_holds_remain')
+                              else 'allowed_still_held')     # VARCHAR(24)
         report.reviewed_at = now
 
     elif action == 'suspend_social':
@@ -13157,13 +13175,7 @@ def admin_report_action(public_id):
                 "error": "Restricting reporting requires a written reason.",
                 "code": "reason_required",
             }), 400
-        existing = db.session.execute(
-            db.select(UserRestriction).where(
-                UserRestriction.user_id == target_user_id,
-                UserRestriction.kind == 'reporting_restricted',
-                UserRestriction.lifted_at.is_(None))
-        ).scalars().first()
-        if existing is None:
+        if not _live_restrictions_of(target_user_id, 'reporting_restricted'):
             db.session.add(UserRestriction(
                 user_id=target_user_id, kind='reporting_restricted',
                 reason='reviewed_abuse', created_at=now))
@@ -13186,7 +13198,7 @@ def admin_report_action(public_id):
         ).scalars().all():
             r.lifted_at = now
         report.status = 'closed'
-        report.disposition = 'reporting_restriction_lifted'
+        report.disposition = 'reporting_restored'     # VARCHAR(24)
         report.reviewed_at = now
 
     db.session.add(ModerationAction(
@@ -13352,13 +13364,9 @@ _RESTRICTION_KIND_OF_ACTION = {'suspend_social': 'social_suspended',
 
 
 def _live_restrictions_like(action):
-    """The person's unlifted restrictions of the kind `action` produces."""
-    return db.session.execute(
-        db.select(UserRestriction).where(
-            UserRestriction.user_id == action.target_user_id,
-            UserRestriction.kind == _RESTRICTION_KIND_OF_ACTION[action.action],
-            UserRestriction.lifted_at.is_(None))
-    ).scalars().all()
+    """The person's live restrictions of the kind `action` produces."""
+    return _live_restrictions_of(action.target_user_id,
+                                 _RESTRICTION_KIND_OF_ACTION[action.action])
 
 
 def _another_decision_needs(restriction, action):
@@ -13368,16 +13376,26 @@ def _another_decision_needs(restriction, action):
     second row, so one row can carry several. A decision stands until its own
     appeal is overturned. Overturning used to lift every live restriction of
     the kind, undoing decisions nobody had looked at again (audit 2026-12-22).
+    A lift ends every decision before it, so one made just before the lift and
+    inside the slack does not count for a restriction made after it (MOD-03).
     """
     overturned = db.select(Appeal.action_id).where(Appeal.outcome == 'overturned')
     kind = _RESTRICTION_KIND_OF_ACTION[action.action]
     same_kind = [a for a, k in _RESTRICTION_KIND_OF_ACTION.items() if k == kind]
+    since = restriction.created_at - _RESTRICTION_STAMP_SLACK
+    last_lift = db.session.execute(
+        db.select(db.func.max(UserRestriction.lifted_at)).where(
+            UserRestriction.user_id == restriction.user_id,
+            UserRestriction.kind == kind,
+            UserRestriction.lifted_at <= restriction.created_at)).scalar()
+    if last_lift is not None:
+        since = max(since, last_lift)
     return db.session.execute(
         db.select(ModerationAction.id).where(
             ModerationAction.id != action.id,
             ModerationAction.action.in_(same_kind),
             ModerationAction.target_user_id == action.target_user_id,
-            ModerationAction.created_at >= restriction.created_at - _RESTRICTION_STAMP_SLACK,
+            ModerationAction.created_at >= since,
             ModerationAction.id.notin_(overturned)).limit(1)
     ).first() is not None
 
@@ -14418,9 +14436,13 @@ def _delivery_capability(now=None):
     run = _last_notification_run(unattended_only=True)
     # A pass that FAILED proves the worker is alive, not that delivery works.
     # Counting it as fresh would turn a worker that survives its own failures
-    # (D42) into a permanent green.
+    # (D42) into a permanent green. Nor does a pass whose own service had no
+    # working channel, or only `console`: the cron's settings are entered
+    # separately from the ones read here (MOD-04, 2026-12-24).
+    undeliverable = bool(configured and run is not None and run.outcome == 'ok'
+                         and run.channel != channel.name[:24])
     worker_fresh = bool(
-        run is not None and run.outcome == 'ok'
+        run is not None and run.outcome == 'ok' and not undeliverable
         and (now - run.ran_at) <= timedelta(hours=DELIVERY_STALE_AFTER_HOURS))
     if config_problem:
         # A channel was CHOSEN and could not be built. Distinct from "nothing
@@ -14436,6 +14458,9 @@ def _delivery_capability(now=None):
     elif run is not None and run.outcome != 'ok':
         why = (f"the last unattended delivery pass FAILED "
                f"({run.error_type or 'unknown error'})")
+    elif undeliverable:
+        why = (f"the last unattended pass ({run.source}) had no working delivery "
+               f"channel; check that service's settings")
     elif not worker_fresh:
         why = ("a channel is configured but no unattended delivery pass has "
                "run recently")
