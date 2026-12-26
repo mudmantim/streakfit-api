@@ -22,6 +22,7 @@ from app import db, Report, ReportEvidence, PhotoEvidence, EvidenceAccess, \
     _generate_moderation_notices, _review_queue_counts
 
 ADMIN = {'X-Admin-Secret': 's3cret-value'}
+pytestmark = pytest.mark.usefixtures('postgres_string_lengths')
 # A throwaway Fernet key generated for the test process only. Never a default,
 # never committed as an application value, never read by app code except from
 # the environment.
@@ -223,7 +224,7 @@ def test_closing_one_report_does_not_lift_another_reports_hold(client, team, adm
         'the second report still holds it'
     assert db.session.query(ContentRestriction).filter_by(lifted_at=None).count() == 1
     db.session.refresh(reports[0])
-    assert reports[0].disposition == 'content_allowed_other_holds_remain'
+    assert reports[0].disposition == 'allowed_still_held'
 
     client.post(f'/api/admin/reports/{reports[1].public_id}/action',
                 json={'action': 'unrestrict_content'}, headers=ADMIN)

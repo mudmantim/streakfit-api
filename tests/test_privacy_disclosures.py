@@ -265,7 +265,7 @@ def test_once_published_the_page_is_linked_from_sign_up_and_settings(client, pub
 def test_the_service_worker_never_serves_a_cached_policy():
     sw = (ROOT / 'static' / 'sw.js').read_text(encoding='utf-8')
     assert "url.pathname === '/privacy'" in sw
-    assert "const CACHE = 'streakfit-v1020';" in sw
+    assert "const CACHE = 'streakfit-v1021';" in sw
 
 
 # ── PR #23 round 8: no promise of a handover nobody can receive ────────────

@@ -20,6 +20,7 @@ from app import db, UserBlock, Report, ReportEvidence, ModerationAction, \
     ContentRestriction, TeamMessage, DailyCompletion
 
 ADMIN = {'X-Admin-Secret': 's3cret-value'}
+pytestmark = pytest.mark.usefixtures('postgres_string_lengths')
 
 
 @pytest.fixture()

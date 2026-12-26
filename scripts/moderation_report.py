@@ -96,6 +96,7 @@ UA = 'StreakFit-ops/1.0'
 # Mirrors app.MODERATION_ACTIONS. Listed here so a typo is refused locally
 # rather than by a 400 after the request has gone out.
 ACTIONS = ('dismiss', 'escalate', 'restrict_reporting', 'lift_reporting_restriction',
+           'restrict_reporter', 'lift_reporter_restriction',
            'restrict_content', 'unrestrict_content', 'suspend_social',
            'lift_suspension', 'remove_from_team')
 

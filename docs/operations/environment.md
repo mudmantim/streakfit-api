@@ -42,6 +42,7 @@ Before the app or the migration runner connects, `db_guard.resolve()` decides wh
 | R1 | a hosted service with no `DATABASE_URL` (no silent SQLite fallback) |
 | R2 | the production database from any Render service whose `RENDER_SERVICE_ID` is not a production service — or from a hosted process with no service ID at all |
 | R3 | the production database from a process that **declares** `STREAKFIT_DEPLOYMENT=staging`/`development` |
+| — | R2, R3 and R5 also cover the endpoint named in `STREAKFIT_PRODUCTION_DB_ENDPOINT`, wherever that variable is set. After a recovery, add the new endpoint to `PRODUCTION_DB_ENDPOINTS` in `db_guard.py` too, so machines without the variable are covered |
 | R4 | a process calling itself production on a non-production service, or production on any database but the production one (unless `STREAKFIT_PRODUCTION_DB_ENDPOINT` names it) |
 | R5 | the production database from a laptop/CI process without `STREAKFIT_ALLOW_PRODUCTION_DB_FROM_HERE=1` |
 | R6 | URLs or environment that override the host (`?host=`, `?hostaddr=`, `?service=`, `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE`) |

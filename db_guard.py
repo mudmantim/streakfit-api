@@ -49,7 +49,8 @@ RULES, each one an observed failure or a near-miss:
       than one host (libpq tries each in turn), more than one '@', a
       percent-encoded host, and Neon's `options=endpoint=...` (or PGOPTIONS),
       password-prefix (`endpoint=<id>;<password>`) and database-name routing,
-      each of which picks the endpoint without the hostname.
+      each of which picks the endpoint without the hostname. So is a password
+      with an unencoded '/', '?' or '#', which hides the host from this check.
 
 Nothing here ever puts a password in an error message: errors name the
 endpoint and the rule, never the URL.
@@ -94,9 +95,17 @@ _ROUTING_ENV_VARS = ('PGHOSTADDR', 'PGSERVICE', 'PGSERVICEFILE')
 _NEON_ROUTING_OPTION = re.compile(r'(?<![\w.])(?:endpoint|project)\s*=', re.IGNORECASE)
 
 
+# How SQLAlchemy finds the end of the credentials: a password runs to the first
+# '@'. urlsplit ends the host part at the first '/', '?' or '#', so with one of
+# those in the password the two read different hosts.
+_SQLALCHEMY_USERINFO = re.compile(r'[\w+]+://[^:/]*(?::[^@]*)?@')
+
+
 def _url_shape_problem(url: str, env: Mapping[str, str]) -> Optional[str]:
     """R9: why libpq could read this URL differently from urlsplit, or None."""
     parts = urllib.parse.urlsplit(url)
+    if '@' not in parts.netloc and _SQLALCHEMY_USERINFO.match(url):
+        return "its username or password contains an unencoded '/', '?' or '#' (percent-encode it)"
     if parts.netloc.count('@') > 1:
         return "it contains more than one '@'"
     hostport = parts.netloc.rpartition('@')[2]
@@ -202,6 +211,24 @@ def _check_policy(endpoint: Optional[str], deployment: str, hosted: bool,
             raise DatabaseBindingError(
                 f'R4: production must use the production database, not {endpoint or "a non-Neon host"}; '
                 f'for a recovery onto a new endpoint set {RECOVERY_ENDPOINT_VAR} to exactly that endpoint')
+    # A database production was recovered onto (R4's override) IS the production
+    # database, so the refusals above that name one apply to it as well. Last and
+    # separate, so this can only ever refuse more. It reaches every process that
+    # has the variable; adding the endpoint to PRODUCTION_DB_ENDPOINTS after a
+    # recovery is what covers the ones that do not (audit 2026-12-22).
+    recovered = (env.get(RECOVERY_ENDPOINT_VAR) or '').strip().lower()
+    if recovered and endpoint == recovered and not is_prod_data:
+        what = f'recovered production database ({endpoint})'
+        if declared and deployment != 'production':
+            raise DatabaseBindingError(f'R3: a {deployment} deployment may not use the {what}')
+        if hosted and not service_id:
+            raise DatabaseBindingError(
+                f'R2: the {what} requires a Render service ID to prove this is a production '
+                'service; RENDER_SERVICE_ID is missing')
+        if not hosted and env.get(LOCAL_PRODUCTION_OVERRIDE_VAR) != '1':
+            raise DatabaseBindingError(
+                f'R5: this is not a hosted service but DATABASE_URL points at the {what}; '
+                f'set {LOCAL_PRODUCTION_OVERRIDE_VAR}=1 if that is really intended')
 
 
 def resolve(env: Mapping[str, str] = os.environ, url_var: str = 'DATABASE_URL') -> Binding:
@@ -281,7 +308,7 @@ def verify_server(connection, binding: Binding, env: Mapping[str, str] = os.envi
 
 # --- secret redaction for every log record in the process -------------------
 
-_URL_CREDENTIALS = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)([^:/@\s]+):([^@\s]+)@')
+_URL_CREDENTIALS = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)([^:/@\s]*):([^@\s]+)@')
 _CONNINFO_PASSWORD = re.compile(r'(?i)\b(password\s*=\s*)(\'[^\']*\'|"[^"]*"|\S+)')
 _BEARER = re.compile(r'(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}')
 SECRET_ENV_VARS = ('SECRET_KEY', 'JWT_SECRET_KEY', 'ADMIN_SECRET', 'RESEND_API_KEY', 'ANTHROPIC_API_KEY',

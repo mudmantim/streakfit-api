@@ -56,18 +56,33 @@ def check_team_ownership(api, results, scenario, team_id, code):
                             body={"new_owner_user_id": users["a"]["id"]})
     results.check("security.non_owner_cannot_hand_over", status == 403, f"status={status}")
     # Owner decision #1 (2026-11-14/15): only a verified adult can be handed a
-    # team, and nothing records an age yet -- so the handover is refused...
-    status, body = api.request("POST", f"/api/teams/{team_id}/owner", token=users["a"]["token"],
-                               body={"new_owner_user_id": users["c"]["id"]})
-    results.check("security.handover_to_unconfirmed_age_refused",
-                  status == 400 and body.get("error") == "new_owner_not_eligible",
-                  f"status={status} error={body.get('error')!r}")
-    # ...and so is leaving with "c" picked as the next owner. "a" stays.
-    status, body = api.request("POST", f"/api/teams/{team_id}/leave", token=users["a"]["token"],
-                               body={"new_owner_user_id": users["c"]["id"]})
-    results.check("security.leave_handing_to_unconfirmed_age_refused",
-                  status == 400 and body.get("error") == "new_owner_not_eligible",
-                  f"status={status} error={body.get('error')!r}")
+    # team. Which case this run can show depends on the server: with the age
+    # policy on, the smoke accounts sign up as adults (SMOKE_BIRTH), so "c" may
+    # own it; with it off nothing records an age, so "c" may not. An ineligible
+    # member on a policy-on server is covered in tests/test_round6_ownerless.py.
+    _, me = api.request("GET", "/api/me", token=users["c"]["token"])
+    if me.get("age_band") == "adult":
+        status, body = api.request("POST", f"/api/teams/{team_id}/owner", token=users["a"]["token"],
+                                   body={"new_owner_user_id": users["c"]["id"]})
+        results.check("security.handover_to_confirmed_adult_works", status == 200,
+                      f"status={status} error={body.get('error')!r}")
+        # Handed straight back, so "a" owns the smoke team at the end.
+        status, body = api.request("POST", f"/api/teams/{team_id}/owner", token=users["c"]["token"],
+                                   body={"new_owner_user_id": users["a"]["id"]})
+        results.check("security.handover_back_works", status == 200,
+                      f"status={status} error={body.get('error')!r}")
+    else:
+        status, body = api.request("POST", f"/api/teams/{team_id}/owner", token=users["a"]["token"],
+                                   body={"new_owner_user_id": users["c"]["id"]})
+        results.check("security.handover_to_unconfirmed_age_refused",
+                      status == 400 and body.get("error") == "new_owner_not_eligible",
+                      f"status={status} error={body.get('error')!r}")
+        # ...and so is leaving with "c" picked as the next owner. "a" stays.
+        status, body = api.request("POST", f"/api/teams/{team_id}/leave", token=users["a"]["token"],
+                                   body={"new_owner_user_id": users["c"]["id"]})
+        results.check("security.leave_handing_to_unconfirmed_age_refused",
+                      status == 400 and body.get("error") == "new_owner_not_eligible",
+                      f"status={status} error={body.get('error')!r}")
     status, _ = api.request("POST", f"/api/teams/{team_id}/leave", token=users["c"]["token"])
     results.check("security.heir_leaves_plainly", status == 200, f"status={status}")
     status, team = api.request("GET", f"/api/teams/{team_id}", token=users["a"]["token"])

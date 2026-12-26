@@ -341,8 +341,8 @@ because storage is still `memory://`. That is Phase C, not a regression.
       records `ownerless_reap` runs (`retention_run.kind`) and
       `retention.ownerless_teams` is PASS in `/api/verification/self` (it
       FAILs while any empty ownerless team keeps failing to delete), and that
-      `security.handover_to_unconfirmed_age_refused`,
-      `security.leave_handing_to_unconfirmed_age_refused` and
+      `security.handover_to_confirmed_adult_works`,
+      `security.handover_back_works` and
       `security.smoke_team_left_owned` pass in `verify_all` **suite 19**
       (never suite 18: it left its smoke team ownerless). **Rollback window:**
       the M1 downgrade works only while

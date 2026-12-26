@@ -166,6 +166,24 @@ def test_ownerless_teams_race_cleanly_on_postgres(migrated_pg):
     assert len(out) >= 30, sorted(out)
 
 
+def test_operator_decisions_fit_their_columns_on_postgres(migrated_pg):
+    """DB-01 and DB-02 (2026-12-24): both lifts of a reporting restriction, and
+    releasing two holds on one message. See tests/moderation_width_scenario.py."""
+    _engine, env = migrated_pg
+    result = subprocess.run(
+        [sys.executable, os.path.join('tests', 'moderation_width_scenario.py')],
+        cwd=REPO, env={**env, 'PYTHONPATH': REPO}, capture_output=True, text=True,
+        timeout=300)
+    try:
+        out = json.loads(result.stdout[result.stdout.index('{'):])
+    except ValueError:
+        pytest.fail(f'no result from the scenario\nSTDOUT:\n{result.stdout[-2000:]}'
+                    f'\nSTDERR:\n{result.stderr[-3000:]}')
+    failed = {k: v['detail'] for k, v in out.items() if not v['ok']}
+    assert not failed and result.returncode == 0, failed
+    assert len(out) == 4, sorted(out)
+
+
 @pytest.mark.parametrize('scenario', ['S5', 'S5c', 'S6', 'S1'])
 def test_account_deletion_takes_its_user_locks_in_one_ascending_pass(migrated_pg, scenario):
     """PR #23 follow-up review DEF-2 and DEF-3, the paused interleavings that

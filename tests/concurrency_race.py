@@ -701,6 +701,53 @@ def main():
         ev['state'] = {'memberships': mem}
         return held_ok(ev, 'team', LOCK_TEAM)
 
+    # Y7 — an approve waits while the same request is declined in another tab
+    # (a), or cancelled by a new invite code (b). The approve must then find it
+    # gone, not act on the copy it read before the wait (audit 2026-12-22).
+    def y7(how):
+        owner, ho = person('y7o')
+        team_id, _code = team_with(owner, [])
+        uid, _h = person('y7j', age_band=A.AGE_ADULT)   # else approval refuses them anyway
+        sql('insert into team_join_request (team_id, user_id, created_at) values (:t, :u, now())',
+            t=team_id, u=uid)
+        rid = scalar('select id from team_join_request where team_id=:t and user_id=:u', t=team_id, u=uid)
+        url = f'/api/teams/{team_id}/join-requests/{rid}'
+        withdraw = {'decline': lambda c: c.post(url, json={'decision': 'decline'}, headers=ho),
+                    'rotate': lambda c: c.post(f'/api/teams/{team_id}/rotate-invite', headers=ho)}[how]
+        ev = race(A, observer, withdraw,
+                  lambda c: c.post(url, json={'decision': 'approve'}, headers=ho),
+                  LOCK_TEAM, when='after')
+        mem = scalar('select count(*) from team_membership where team_id=:t and user_id=:u', t=team_id, u=uid)
+        ev['invariants'] = {'not_admitted': mem == 0,
+                            'withdraw_200': ev.get('t1', {}).get('status') == 200,
+                            'approve_404': ev.get('t2', {}).get('status') == 404, 'no_5xx': no_5xx(ev)}
+        ev['state'] = {'memberships': mem}
+        if how == 'decline':
+            return held_ok(ev, 'user', LOCK_USER)
+        return held_ok(ev, 'team', LOCK_TEAM)
+
+    # Y8 — a member posts while the owner's removal of them is about to commit:
+    # the post waits for the removal, then finds no membership. It used to check
+    # before the wait and land after "removed" was answered (RACE-01, 2026-12-24).
+    def y8(what):
+        owner, ho = person('y8o')
+        uid, h = person('y8m')
+        team_id, _code = team_with(owner, [uid])
+        post = {'message': lambda c: c.post(f'/api/teams/{team_id}/messages',
+                                            json={'body': 'too late'}, headers=h),
+                'challenge': lambda c: c.post(f'/api/teams/{team_id}/challenges', headers=h,
+                                              json={'preset_key': A.CHALLENGE_PRESETS[0]['key']})}[what]
+        ev = race(A, observer,
+                  lambda c: c.delete(f'/api/teams/{team_id}/members/{uid}', headers=ho),
+                  post, r'DELETE FROM team_membership', when='after')
+        landed = scalar('select count(*) from team_message where team_id=:t and sender_user_id=:u',
+                        t=team_id, u=uid)
+        ev['invariants'] = {'nothing_landed': landed == 0,
+                            'removed_200': ev.get('t1', {}).get('status') == 200,
+                            'post_403': ev.get('t2', {}).get('status') == 403, 'no_5xx': no_5xx(ev)}
+        ev['state'] = {'messages': landed}
+        return held_ok(ev, 'user', LOCK_USER)
+
     # Y2 — a member leaves while their own mission completion is in flight:
     # the leave waits; history shows the campfire log BEFORE member_left.
     def y2():
@@ -937,6 +984,10 @@ def main():
     run('Y4_teammate_reference_not_queued', y4)
     run('Y5_completion_backstop_executed', y5)
     run('Y6_join_backstop_executed', y6)
+    run('Y7a_decline_during_approve', lambda: y7('decline'))
+    run('Y7b_rotate_during_approve', lambda: y7('rotate'))
+    run('Y8a_removal_then_message', lambda: y8('message'))
+    run('Y8b_removal_then_challenge', lambda: y8('challenge'))
     run('S1_ease_holds_then_stale_tap', s1)
     run('S2_completion_holds_then_ease', s2)
     run('S3a_get_stores_mission_then_skill_change', lambda: s3(True))

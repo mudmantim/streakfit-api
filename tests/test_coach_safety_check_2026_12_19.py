@@ -454,4 +454,7 @@ def test_the_page_shows_the_crisis_line_under_a_refusal():
     body = js[js.index("async function _sendCoachMessage"):js.index("function _appendCoachMsg")]
     assert "result.data.crisis_line" in body
     assert "if (crisisLine) _appendCoachMsg('coach', crisisLine);" in body
-    assert "call or text 988" in body              # the network-error case, no body
+    # A failure with no line of its own (no connection, a host's 502) gets ours.
+    assert "|| COACH_CRISIS_FALLBACK;" in body
+    fallback = js[js.index("var COACH_CRISIS_FALLBACK = "):].split("\n", 1)[0]
+    assert "call or text 988" in fallback
