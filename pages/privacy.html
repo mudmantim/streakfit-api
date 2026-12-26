@@ -83,7 +83,7 @@ ul { padding-left: 1.2rem; }
 
 <h2 id="sharing">Who we share it with</h2>
 <ul>
-  <li><strong>Anthropic</strong> (our AI provider) $anthropic_shared Anthropic keeps it for up to 30 days and may look at it for safety and security. <!-- Checked 2026-12-26 in the Anthropic console, Privacy settings: 30-day retention; access for safety and security. --></li>
+  <li><strong>Anthropic</strong> (our AI provider) $anthropic_shared Anthropic normally deletes it within 30 days, and may look at it for safety and security. If its automatic safety checks flag a message as breaking its rules, it can keep that message for up to 2 years, and a safety score for up to 7 years. <!-- Checked 2026-12-26 in the Anthropic console, Privacy settings: 30-day retention; access for safety and security. Flagged content: privacy.claude.com article 7996866. --></li>
   <li><strong>Open-Meteo</strong> receives a city name, only when you ask Rickie about the weather and name one.</li>
   <li><strong>Render</strong> (our web host) and <strong>Neon</strong> (our database) run the service and so hold the data. Both keep it in Ohio, in the United States. Like any website, our host sees the network address and browser details of each request. Render keeps our server logs for 7 days. <!-- Checked 2026-12-26: Render dashboard (Ohio, Hobby workspace), render.com/docs/logging (Hobby 7 days), Neon console (AWS US East 2, Ohio). --></li>
   <li><strong>Our email provider</strong> (Resend) sends safety alerts to us, the operator. They go to one fixed address and are never sent to you or anyone else. <!-- Checked 2026-12-26: RESEND_API_KEY and the STREAKFIT_NOTIFY_ settings are present on the live service. --></li>
