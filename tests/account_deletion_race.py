@@ -68,11 +68,11 @@ def _install_hooks(A):
             hold_here()
         return out
 
-    def load(public_id):
+    def load(public_id, **kwargs):
         # For report actions, pause only once the REPORT row is locked too.
         _pause.in_load = True
         try:
-            out = orig_load(public_id)
+            out = orig_load(public_id, **kwargs)
         finally:
             _pause.in_load = False
         hold_here()

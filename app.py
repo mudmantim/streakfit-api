@@ -12987,7 +12987,7 @@ def admin_legal_hold(public_id):
     # erase checks for holds or after it has committed -- never in between
     # (_legal_hold_fence; the guarantee is in _sweep_expired_team_photos).
     _legal_hold_fence(exclusive=True)
-    report = _load_report_for_action(public_id)
+    report, _ = _load_report_for_action(public_id)
     if report is None:
         abort(404)
     # `hold` has to be said outright. Reading it as bool(...) meant an empty
@@ -13066,12 +13066,13 @@ def admin_report_action(public_id):
     this code can reach.
     """
     _require_admin_secret()
-    report = _load_report_for_action(public_id)
+    data = request.get_json(silent=True) or {}
+    action = (data.get('action') or '').strip()
+    report, next_owner = _load_report_for_action(
+        public_id, removing_from_team=action == 'remove_from_team')
     if report is None:
         abort(404)
 
-    data = request.get_json(silent=True) or {}
-    action = (data.get('action') or '').strip()
     if action not in MODERATION_ACTIONS:
         return jsonify({"error": "Unknown action.",
                         "actions": list(MODERATION_ACTIONS)}), 400
@@ -13117,6 +13118,7 @@ def admin_report_action(public_id):
     # wants its own audited route with its own reason field -- not a boolean
     # on this one. See docs/moderation/policy.md, OPEN DECISION 7.
     now = datetime.utcnow()
+    team_owner = 'unchanged'
 
     # Dismissing a report shows what it hid. A closed report that still hides
     # something was decided that way on purpose, so a second click from a tab
@@ -13200,6 +13202,14 @@ def admin_report_action(public_id):
         # And the code they know no longer lets them back in (S5) -- also when
         # they left before the review: they still know it.
         _rotate_invite_code_locked(team_id, target_user_id)
+        # A team is not left in the name of somebody who was removed from it:
+        # it goes to the next member in good standing, or to nobody.
+        team = db.session.get(Team, team_id)
+        if team is not None and team.created_by_user_id == target_user_id:
+            _stage_team_owner_change(
+                team, next_owner,
+                "owner_removed_next" if next_owner else "owner_removed_ownerless")
+            team_owner = 'handed_over' if next_owner else 'none'
         report.status = 'closed'
         report.disposition = 'removed_from_team'
         report.reviewed_at = now
@@ -13268,6 +13278,9 @@ def admin_report_action(public_id):
         "status": report.status,
         "disposition": report.disposition,
         "action": action,
+        # After remove_from_team, whose team it is: 'unchanged' (they did not
+        # own it), 'handed_over', or 'none' (nobody qualified: read-only).
+        "team_owner": team_owner,
         # True after a dismiss when a different report still hides the content.
         "content_restricted": bool(
             report.subject_ref and _is_content_restricted(report.subject_type, report.subject_ref)),
@@ -16057,30 +16070,51 @@ def _lock_moderation_subjects(*user_ids):
     return alive
 
 
-def _load_report_for_action(public_id):
-    """A report, re-read under lock AFTER its subject is locked.
+def _load_report_for_action(public_id, removing_from_team=False):
+    """(a report re-read under lock AFTER its subject is locked, next owner).
+    (None, None) for a report that does not exist.
 
     The first read only learns whom to lock. The second, FOR UPDATE with
     populate_existing, sees the committed state after any deletion that was
     in flight -- so a reported person who deleted meanwhile reads as NULL
     here, not as an id that no longer exists.
+
+    With `removing_from_team`, and the reported person owning the team, the
+    second value is who gets it (_next_owner_after_removal), chosen under these
+    locks. Every member is locked in the same ascending pass as the reported
+    person, so the one chosen cannot leave, be suspended or be deleted before
+    this commits. Somebody who joined between reading the members and locking
+    the team is never locked late (that is the wrong order, see
+    _lock_and_plan_owned_teams): everything is released and read again.
     """
-    report = db.session.execute(
-        db.select(Report).where(Report.public_id == public_id)).scalar_one_or_none()
-    if report is None:
-        return None
-    # Both people the report names: the reporter too, or a legal hold placed
-    # while the reporter is deleting could land after their deletion planned
-    # and before it cut their link -- the hold would then not hold.
-    _lock_moderation_subjects(report.reporter_user_id, report.reported_user_id)
-    # Then the team, before the report: the order a team's deletion takes. The
-    # audit row references the team, so locking the report first could deadlock
-    # with it (RACE-02, 2026-12-24). A team deleted meanwhile reads as NULL below.
-    if report.team_id is not None:
-        _lock_team(report.team_id)
-    return db.session.execute(
-        db.select(Report).where(Report.id == report.id).with_for_update()
-        .execution_options(populate_existing=True)).scalar_one()
+    for _ in range(_OWNED_TEAM_LOCK_ROUNDS):
+        report = db.session.execute(
+            db.select(Report).where(Report.public_id == public_id)
+            .execution_options(populate_existing=True)).scalar_one_or_none()
+        if report is None:
+            return None, None
+        # Both people the report names: the reporter too, or a legal hold placed
+        # while the reporter is deleting could land after their deletion planned
+        # and before it cut their link -- the hold would then not hold.
+        people = {report.reporter_user_id, report.reported_user_id}
+        if removing_from_team and report.team_id is not None:
+            people |= set(_team_member_ids_in_order(report.team_id))
+        alive = _lock_moderation_subjects(*people)
+        # Then the team, before the report: the order a team's deletion takes. The
+        # audit row references the team, so locking the report first could deadlock
+        # with it (RACE-02, 2026-12-24). A team deleted meanwhile reads as NULL below.
+        team = _lock_team(report.team_id) if report.team_id is not None else None
+        report = db.session.execute(
+            db.select(Report).where(Report.id == report.id).with_for_update()
+            .execution_options(populate_existing=True)).scalar_one()
+        if not removing_from_team or team is None or report.reported_user_id is None \
+                or team.created_by_user_id != report.reported_user_id:
+            return report, None
+        chosen = _next_owner_after_removal(team.id, report.reported_user_id)
+        if chosen is None or chosen in alive:
+            return report, chosen
+        db.session.rollback()
+    abort(503)      # people kept joining while this waited; nothing was written
 
 
 def _scrub_evidence_context_of(user_id):
@@ -16684,6 +16718,45 @@ def _fallback_team_owner(member_ids, exclude=(), bands=None):
                 and _social_suspension_for(uid) is None:
             return uid
     return None
+
+
+def _next_owner_after_removal(team_id, removed_user_id):
+    """Who gets a team whose owner moderation removes from it, or None.
+
+    The rule for an owner who is gone (_fallback_team_owner: the longest-standing
+    verified adult who is not suspended), and stricter, because this happens in
+    a team where something went wrong and nobody in it is asked. Also passed over:
+
+    * somebody moderation removed from THIS team before, who got back in with a
+      new code, unless that decision was overturned on appeal;
+    * somebody whose reporting is restricted;
+    * somebody another current member has blocked: an owner decides who may join
+      and who is removed. The person being removed has no say, so their own
+      blocks do not count. Nobody is told why a person was passed over;
+    * somebody an undecided child-safety report names.
+
+    None: the team becomes ownerless, and so read-only (owner decision #1, P4).
+    """
+    members = [m for m in _team_member_ids_in_order(team_id) if m != removed_user_id]
+    if not members:
+        return None
+
+    def ids(query):
+        return set(db.session.execute(query).scalars())
+
+    overturned = db.select(Appeal.action_id).where(Appeal.outcome == 'overturned')
+    passed_over = ids(db.select(ModerationAction.target_user_id).where(
+        ModerationAction.action == 'remove_from_team',
+        ModerationAction.team_id == team_id,
+        ModerationAction.target_user_id.in_(members),
+        ModerationAction.id.notin_(overturned)))
+    passed_over |= ids(db.select(UserBlock.blocked_user_id).where(
+        UserBlock.blocked_user_id.in_(members), UserBlock.blocker_user_id.in_(members)))
+    passed_over |= ids(db.select(Report.reported_user_id).where(
+        Report.reported_user_id.in_(members), Report.category == 'child_safety',
+        Report.status == 'pending'))
+    passed_over |= {m for m in members if _live_restrictions_of(m, 'reporting_restricted')}
+    return _fallback_team_owner(members, exclude=passed_over)
 
 
 def _owned_team_plan(user_id, owner_departs=False):
