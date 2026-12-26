@@ -5325,7 +5325,7 @@ function handleDisplayNameSave() {
 }
 
 
-function _showDisplayNameSaved(message, isError) {
+function _showDisplayNameSaved(message, isError, keep) {
     var el = document.getElementById('display-name-saved');
     if (!el) return;
     el.textContent = message;
@@ -5334,7 +5334,7 @@ function _showDisplayNameSaved(message, isError) {
     if (_displayNameSavedTimer) clearTimeout(_displayNameSavedTimer);
     // Errors stay until the next attempt; a success message that lingers is
     // indistinguishable from one left over from the previous edit.
-    if (!isError) {
+    if (!isError && !keep) {
         _displayNameSavedTimer = setTimeout(function () {
             el.classList.remove('is-visible');
         }, 4000);
@@ -5373,6 +5373,11 @@ async function handleDisplayNameChange(value) {
     if (help) help.classList.remove('settings-help-error');
     currentUser = Object.assign(currentUser || {}, result.data);
     _syncDisplayNameField();
+    if (result.data.crisis_line) {
+        // Saved, and nobody else is shown it. Stays until the next save.
+        _showDisplayNameSaved("Saved. Teammates won't see this name. " + result.data.crisis_line, false, true);
+        return;
+    }
     // The cleared case gets its own words. "Saved" over an empty box reads as
     // though nothing happened, when in fact a name was deliberately removed.
     _showDisplayNameSaved(_rickieOff()
