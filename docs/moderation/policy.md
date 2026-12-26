@@ -130,10 +130,18 @@ reach.
 | `suspend_social` | cannot post chat, photos or challenges **anywhere** | daily mission, streak, XP, acorns, Brain Boost, Side Quests, *and they can still see their team* |
 | `remove_from_team` | one membership row deleted | every other team, and all progress |
 
-An owner who is removed from their own team can no longer run it: no invite
-code, no join requests, no removing people, no handing it on. The team keeps
-its owner on record and works for everybody else, but nobody can approve a
-join or remove a member until it has a new owner.
+An owner who is removed from their own team can no longer run it, and the team
+gets a new owner in the same step: the member who has been in it longest among
+those in good standing. Good standing means: told StreakFit they are an adult,
+not suspended, not restricted from reporting, not removed from this team
+before (unless overturned on appeal), not blocked by another current member,
+and not named in an undecided child-safety report. Blocks made by the removed
+owner do not count.
+
+If nobody qualifies the team has no owner and is read-only, as after an owner
+leaves without a successor: people can read, report and leave, and nobody can
+post or join. The answer to the operator says which it was (`team_owner`).
+Overturning the removal on appeal does not give the team back.
 
 **Progress is never touched by any moderation path.** "Never punish who showed
 up" applies to somebody being moderated too — a suspended person keeps their
