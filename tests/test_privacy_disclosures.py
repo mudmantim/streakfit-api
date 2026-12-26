@@ -217,13 +217,14 @@ def test_the_privacy_page_photo_wording_is_conditional(client, published):
 
 
 def test_the_privacy_page_invents_no_legal_facts(client, published):
-    """Facts the code cannot supply are TIM CHECK comments, never filled in;
+    """Facts the code cannot supply were TIM CHECK comments until the owner settled them;
     and the page claims no law it complies with."""
     html = client.get('/privacy').get_data(as_text=True)
-    # The TIM CHECK comments stay in the source for Tim; the served page has
-    # none (tester round 1, B2).
     src = (ROOT / 'pages' / 'privacy.html').read_text(encoding='utf-8')
-    assert src.count('<!-- TIM CHECK:') >= 4
+    # All settled by the owner, 2026-12-26.
+    assert 'TIM CHECK' not in src
+    for fact in ('<strong>Render</strong>', '<strong>Neon</strong>', 'for up to 6 hours', 'for 7 days'):
+        assert fact in html
     assert 'COPPA' not in html and 'GDPR' not in html and 'complian' not in html.lower()
 
 
@@ -339,17 +340,20 @@ def test_round8_the_privacy_draft_describes_ownerless_teams(client, published):
 
 
 def test_round1_the_privacy_page_is_unpublished_by_default(client):
-    """B2: back to unpublished until the TIM CHECK items are resolved."""
+    """B2: the page is served only when the environment switch says so."""
     assert A.app.config['PRIVACY_PAGE_PUBLISHED'] is False
     assert client.get('/privacy').status_code == 404
     html = client.get('/').get_data(as_text=True)
     assert 'href="/privacy"' not in html
 
 
-def test_round1_the_served_page_has_no_html_comments(client, published):
-    """B2: the TIM CHECK notes stay in the source for Tim, never in the page."""
+def test_round1_the_served_page_has_no_html_comments(client, published, tmp_path, monkeypatch):
+    """B2: notes stay in the source for Tim, never in the page."""
     src = (ROOT / 'pages' / 'privacy.html').read_text(encoding='utf-8')
-    assert 'TIM CHECK' in src            # left for Tim to resolve
+    page = tmp_path / 'privacy.html'
+    page.write_text(src.replace('</main>', '<!-- TIM CHECK: a note -->\n</main>'), encoding='utf-8')
+    assert 'TIM CHECK' in page.read_text(encoding='utf-8')
+    monkeypatch.setattr(A, '_PRIVACY_PAGE', str(page))
     body = client.get('/privacy').get_data(as_text=True)
     assert '<!--' not in body and '-->' not in body
     assert 'TIM CHECK' not in body
