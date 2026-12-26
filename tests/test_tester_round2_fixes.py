@@ -27,50 +27,53 @@ def switch_on(app):
         appmod._privacy_source_cache.clear()
 
 
-def test_ns4_the_source_still_has_open_items():
-    assert 'TIM CHECK' in PRIVACY_SRC
-    assert '[EFFECTIVE DATE]' in PRIVACY_SRC
+def test_ns4_the_source_is_finished():
+    """The owner approved the page on 2026-12-26: no open item is left."""
+    assert 'TIM CHECK' not in PRIVACY_SRC
+    assert '[EFFECTIVE DATE]' not in PRIVACY_SRC
+    assert 'Effective date: December 26, 2026.' in PRIVACY_SRC
 
 
-def test_ns4_the_switch_does_not_publish_an_unfinished_page(client, switch_on):
+@pytest.fixture()
+def unfinished(tmp_path, monkeypatch):
+    """The page as it was before the owner finished it: both markers open."""
+    page = tmp_path / 'privacy.html'
+    page.write_text(PRIVACY_SRC.replace('December 26, 2026', '[EFFECTIVE DATE]')
+                    .replace('</main>', '<!-- TIM CHECK: one left --></main>'), encoding='utf-8')
+    monkeypatch.setattr(appmod, '_PRIVACY_PAGE', str(page))
+    appmod._privacy_source_cache.clear()
+
+
+def test_ns4_the_switch_does_not_publish_an_unfinished_page(client, switch_on, unfinished):
     assert appmod._privacy_page_unresolved()
     assert client.get('/privacy').status_code == 404
     assert 'href="/privacy"' not in client.get('/').get_data(as_text=True)
 
 
-def test_ns4_the_refusal_is_logged(client, switch_on, caplog):
+def test_ns4_the_refusal_is_logged(client, switch_on, unfinished, caplog):
     with caplog.at_level('ERROR'):
         client.get('/privacy')
     assert 'event=privacy_page_refused' in caplog.text
     assert 'TIM CHECK' in caplog.text and 'effective date' in caplog.text
 
 
-def test_ns4_a_finished_page_is_served(client, switch_on, tmp_path, monkeypatch):
-    done = PRIVACY_SRC.replace('[EFFECTIVE DATE]', '1 February 2027')
-    import re
-    done = re.sub(r'<!-- TIM CHECK:.*?-->', '', done, flags=re.S)
-    page = tmp_path / 'privacy.html'
-    page.write_text(done, encoding='utf-8')
-    monkeypatch.setattr(appmod, '_PRIVACY_PAGE', str(page))
+def test_ns4_the_finished_page_is_served_and_linked(client, switch_on):
     assert appmod._privacy_page_unresolved() == []
     r = client.get('/privacy')
-    assert r.status_code == 200 and '1 February 2027' in r.get_data(as_text=True)
+    assert r.status_code == 200 and 'December 26, 2026' in r.get_data(as_text=True)
+    assert 'href="/privacy"' in client.get('/').get_data(as_text=True)
 
 
 @pytest.mark.parametrize('leftover', ['<!-- TIM CHECK: one left -->', 'Effective date: [EFFECTIVE DATE].'])
 def test_ns4_any_one_leftover_blocks_it(client, switch_on, tmp_path, monkeypatch, leftover):
-    import re
-    done = re.sub(r'<!-- TIM CHECK:.*?-->', '', PRIVACY_SRC.replace('[EFFECTIVE DATE]', '1 Feb 2027'),
-                  flags=re.S)
     page = tmp_path / 'privacy.html'
-    page.write_text(done.replace('</main>', leftover + '</main>'), encoding='utf-8')
+    page.write_text(PRIVACY_SRC.replace('</main>', leftover + '</main>'), encoding='utf-8')
     monkeypatch.setattr(appmod, '_PRIVACY_PAGE', str(page))
     assert client.get('/privacy').status_code == 404
 
 
-def test_ns4_the_sweep_tim_check_is_no_longer_stale():
+def test_ns4_the_sweep_note_is_no_longer_stale():
     assert 'it is OFF by default' not in PRIVACY_SRC
-    assert 'render.yaml now sets it "on"' in PRIVACY_SRC
 
 
 # ── NS6: crisis protocol section 8 ──────────────────────────────────────────
