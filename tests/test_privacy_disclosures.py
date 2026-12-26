@@ -223,7 +223,10 @@ def test_the_privacy_page_invents_no_legal_facts(client, published):
     # The TIM CHECK comments stay in the source for Tim; the served page has
     # none (tester round 1, B2).
     src = (ROOT / 'pages' / 'privacy.html').read_text(encoding='utf-8')
-    assert src.count('<!-- TIM CHECK:') >= 4
+    # Two are left (2026-12-26): the locked-account sweep switch and the date.
+    assert src.count('<!-- TIM CHECK:') == 2
+    for fact in ('<strong>Render</strong>', '<strong>Neon</strong>', 'for up to 6 hours', 'for 7 days'):
+        assert fact in html
     assert 'COPPA' not in html and 'GDPR' not in html and 'complian' not in html.lower()
 
 
