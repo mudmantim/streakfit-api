@@ -301,64 +301,64 @@ class CrisisGaps(unittest.TestCase):
     def test_phone_malformed_success(self):
         self.run_phone('malformed')
 
+    def test_phone_next_account_is_not_shown_it(self):
+        self.run_phone('next-account')
+
     def run_phone(self, scenario):
         result = subprocess.run(['node', '-e', PHONE, scenario], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-# Run the real API wrapper, tab switching and coach sender with a small fake DOM.
+# The real static/app.js, run against the small stand-in page the audit's
+# browser tests use (tests/fake_browser.js).
 PHONE = r"""
-const assert = require('node:assert/strict');
-const source = require('fs').readFileSync('static/app.js', 'utf8');
-const names = ['api', 'showView', 'showTab', 'setError', 'clearErrors', '_resetAccountState',
-               '_sendCoachMessage', '_appendCoachMsg'];
-const functions = names.map(name => source.match(new RegExp('^(?:async )?function ' + name +
-    '\\([^]*?^}', 'm'))[0]).join('\n');
-function node() {
-    return {children: [], hidden: false, classList: {remove(){}, toggle(){}}, focus(){}, scrollIntoView(){},
-        appendChild(el){this.children.push(el); el.remove = () => {if (this.children.includes(el)) this.removeChild(el);};},
-        removeChild(el){assert(this.children.includes(el)); this.children.splice(this.children.indexOf(el),1);},
-        set textContent(value){this.value = value; this.children = [];},
-        get textContent(){return (this.value || '') + this.children.map(c => c.textContent).join(' ');}};
+const { app, document, waiting, settle, load, assert } = require('./tests/fake_browser.js');
+load('app.js');
+const at = id => document.getElementById(id);
+const said = () => app._coachThread.textContent;
+async function ask(message, status, body) {
+    app._sendCoachMessage(message, {}); await settle();
+    await waiting('/api/coach').reply(status, body); await settle();
 }
-const elements = {};
-const document = {body:node(), createElement:node, getElementById(id){return elements[id] ||= node();}};
-const localStorage = {getItem(){return 'expired';}, removeItem(){}};
-const _hideKidsModeOffer = () => {};
-let _dayEndTimer, _displayNameSavedTimer, _rickieReactionHideTimer, _rickieReactionRemoveTimer;
-let _coachPanel = node(), _coachThread = node(), _coachInput = node(), _coachSendBtn = node();
-let _coachHistory = [{role:'user', content:'private history'}], _coachOpenerShown = true;
-let status = 200, raw;
-const fetch = async () => ({status, json: async () => JSON.parse(raw)});
-const _coachSessionTouch = () => {}, _coachSessionTick = () => {}, _maybeCoachLateNightNudge = () => {};
-eval(functions + `
 (async () => {
+    app.localStorage.setItem('streakfit_token', 'expired');
+    app.currentUser = { id: 1, username: 'user1', coach_break: null, rickie_mode: 'full' };
+    app._askRickieAllowed = () => true; app._rickieOff = () => false;
+    app.openCoach({ type: 'general' });
+    app._coachHistory = [{ role: 'user', content: 'private history' }];
     if (process.argv[1] === 'expired') {
-        document.getElementById('login-form').hidden = true;
-        _appendCoachMsg('user', 'private history');
-        status = 401;
-        await _sendCoachMessage('I want to die', {});
-        assert(!elements['auth-view'].hidden && !elements['login-form'].hidden);
-        assert(elements['dashboard-view'].hidden);
-        assert.match(elements['login-error'].textContent, /call or text 988/);
-        assert.doesNotMatch(elements['login-error'].textContent, /private|want to die/);
-        assert.equal(_coachThread?.textContent || '', '');
-        assert.equal(_coachHistory.length, 0);
-        assert.equal(_coachInput?.value || '', '');
+        at('login-form').hidden = true;             // the last tab used was sign-up
+        app._appendCoachMsg('user', 'private history');
+        await ask('I want to die', 401, {});
+        assert(!at('auth-view').hidden && !at('login-form').hidden);
+        assert(at('dashboard-view').hidden);
+        assert.match(at('login-error').textContent, /Session expired/);
+        assert.match(at('login-error').textContent, /call or text 988/);
+        assert.doesNotMatch(document.body.textContent, /private|want to die/);
+        assert.equal(app._coachThread?.textContent || '', '');
+        assert.equal(app._coachHistory.length, 0);
+        assert.equal(app._coachInput?.value || '', '');
+    } else if (process.argv[1] === 'next-account') {
+        app._sendCoachMessage('I want to die', {}); await settle();
+        const late = waiting('/api/coach');
+        app.handleLogout();
+        app.localStorage.setItem('streakfit_token', 'next');
+        await late.reply(200, { reply: 'late' }); await settle();
+        assert.doesNotMatch(document.body.textContent, /988|late|want to die/);
     } else {
-        for (raw of ['', '<html>', 'null', '{}', '{"reply":42}', '{"reply":""}', '{"reply":"   "}']) {
-            _coachThread = node();
-            await _sendCoachMessage('I want to die', {});
-            assert.match(_coachThread.textContent, /call or text 988/);
-            assert(!_coachInput.disabled && !_coachSendBtn.disabled);
-            assert.equal(_coachHistory.length, 1);
+        // undefined is a body that is not JSON: '' or '<html>'.
+        for (const body of [undefined, null, {}, {reply: 42}, {reply: ''}, {reply: '   '}]) {
+            app._coachThread.textContent = '';
+            await ask('I want to die', 200, body);
+            assert.match(said(), /call or text 988/);
+            assert(!app._coachInput.disabled && !app._coachSendBtn.disabled);
+            assert.equal(app._coachHistory.length, 1);
         }
-        raw = '{"reply":"Good work."}';
-        _coachThread = node();
-        await _sendCoachMessage('I did it', {});
-        assert.match(_coachThread.textContent, /Good work/);
-        assert.equal(_coachHistory.length, 3);
+        app._coachThread.textContent = '';
+        await ask('I did it', 200, { reply: 'Good work.' });
+        assert.match(said(), /Good work/);
+        assert.doesNotMatch(said(), /988/);
+        assert.equal(app._coachHistory.length, 3);
     }
-})().catch(e => {console.error(e); process.exitCode = 1;});
-`);
+})().then(() => process.exit(0), e => { console.error(e); process.exit(1); });
 """

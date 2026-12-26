@@ -129,6 +129,21 @@ def run(api, results, scenario):
     results.check("moderation.outsider_cannot_report_into_a_team",
                   status == 403, f"status={status}")
 
+    # Leaving the team is not a way out of being blocked (audit 2026-12-22).
+    # C joins and leaves again; nothing else in the suite needs C in or out.
+    fetch_user_id(api, results, users, "c", "moderation.fetch_c_id")
+    c_id, c_tok = users["c"].get("id"), users["c"]["token"]
+    status, _ = api.request("POST", f"/api/teams/{team_id}/join", token=c_tok,
+                            body={"code": scenario.invite_code})
+    left, _ = api.request("POST", f"/api/teams/{team_id}/leave", token=c_tok, body={})
+    api.request("PUT", f"/api/blocks/{c_id}", token=a_tok)
+    _, blocks = api.request("GET", "/api/blocks", token=a_tok)
+    results.check("moderation.someone_who_left_can_still_be_blocked",
+                  status == 200 and left == 200
+                  and c_id in [b.get("user_id") for b in (blocks or [])],
+                  f"join={status} leave={left} blocks={json.dumps(blocks)[:200]}")
+    api.request("DELETE", f"/api/blocks/{c_id}", token=a_tok)
+
     # --- operator boundary ---
     for name, path in (
         ("queue", "/api/admin/reports"),

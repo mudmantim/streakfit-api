@@ -4468,6 +4468,9 @@ def verification_self():
 
     `observed` never carries user content. It carries counts.
     """
+    # Every `except` below rolls back first: on PostgreSQL a failed query leaves
+    # its transaction refusing all later ones, so one broken check used to turn
+    # the checks after it into UNKNOWN (audit 2026-12-22).
     _require_admin_secret()
     checks = []
 
@@ -4482,6 +4485,7 @@ def verification_self():
             "PASS", "VERIFIED", f"query returned, {users} accounts",
             duration_ms=int((datetime.utcnow() - started).total_seconds() * 1000)))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "db.reachable", "Database reachable",
             "The application can execute a query against its database.",
@@ -4513,6 +4517,7 @@ def verification_self():
         readable = migration['state'] == 'ok'
         at_head = bool(migration.get('atHead'))
     except Exception as exc:
+        db.session.rollback()
         readable, at_head = False, False
         migration = {'latest': None, 'appliedCount': None}
         _migration_exc = type(exc).__name__
@@ -4649,6 +4654,7 @@ def verification_self():
             limitations="Says a sweep ran, not that every expired row is gone; "
                         "deletion does not reach database backups."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.recent", "Conversation retention is running",
             "Expired conversation turns are being deleted on schedule.",
@@ -4695,6 +4701,7 @@ def verification_self():
             limitations="Says a sweep ran, not that every expired row is gone; "
                         "deletion does not reach database backups."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.moderation", "Moderation evidence retention is running",
             "Reported photos, messages and captions are being deleted on schedule.",
@@ -4732,6 +4739,7 @@ def verification_self():
             limitations="Says a sweep ran, not that every expired row is gone; "
                         "deletion does not reach database backups."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.team_photos", "Expired team photos are being erased",
             "Expired team photos are being erased on schedule.",
@@ -4775,6 +4783,7 @@ def verification_self():
             limitations="Counts teams only; a team a review or hold keeps is "
                         "waiting, not failing."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.ownerless_teams", "Empty ownerless teams are being deleted",
             "Empty ownerless teams are being deleted.",
@@ -4844,6 +4853,7 @@ def verification_self():
                         "backups. A pending report or legal hold can lawfully "
                         "keep an account past its window."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "retention.child_lock", "Locked under-13 accounts are deleted",
             "Locked under-13 accounts are deleted after the retention window.",
@@ -4923,6 +4933,7 @@ def verification_self():
                         "backups, which retention cannot reach.",
             critical=False))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "moderation.evidence_key", "Sealed evidence is readable",
             "Preserved report images can still be decrypted by this build.",
@@ -4974,6 +4985,7 @@ def verification_self():
         # Only once the check is in the payload may it vouch for anything.
         generation_ok = gstate == "PASS"
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "moderation.notice_generation", "Review obligations become notices",
             "Review obligations are turned into notices without anybody "
@@ -5045,6 +5057,8 @@ def verification_self():
             else:
                 wobs = (f"last unattended pass {age_h:.1f}h ago via {run.source}, "
                         f"{run.delivered} delivered, {run.failed} failed")
+                if configured and why_not:
+                    wobs += f"; {why_not}"
             if wstate == "UNKNOWN":
                 wobs += (f"; a worker started {started_ago} ago in this "
                          f"process and has not reported yet")
@@ -5093,6 +5107,10 @@ def verification_self():
             reason = None
         if failing:
             observed += f"; {len(failing)} notice(s) failing persistently"
+            if state == "PASS":
+                state, evidence = "FAIL", "OBSERVED"
+                reason = ("Moderation notices keep failing to send, so nobody "
+                          "has been told about them.")
         checks.append(_self_check(
             "moderation.notices_delivered", "Urgent moderation notices reach somebody",
             "Child-safety notices are delivered, not merely generated.",
@@ -5103,6 +5121,7 @@ def verification_self():
             limitations="Counts what was RECORDED as delivered. It cannot see "
                         "whether a person read it."))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "moderation.notices_delivered", "Urgent moderation notices reach somebody",
             "Child-safety notices are delivered, not merely generated.",
@@ -5127,6 +5146,7 @@ def verification_self():
             "The content store is missing or mostly unaccepted; the app has little to show.",
             critical=True))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "content.loaded", "Content store loaded",
             "The discovery library shipped with this build and parsed.",
@@ -5289,6 +5309,7 @@ def verification_self():
                 duration_ms=int((datetime.utcnow() - started_rl).total_seconds() * 1000),
                 critical=True))
         except Exception as exc:
+            db.session.rollback()
             checks.append(_self_check(
                 "ratelimit.shared_storage", "Rate limits survive a restart",
                 "Rate limiting is the control in front of the invite-code "
@@ -5370,6 +5391,7 @@ def verification_self():
                         "that is slow but under the timeout.",
             critical=True))
     except Exception as exc:
+        db.session.rollback()
         checks.append(_self_check(
             "ratelimit.bounded_io", "A stuck rate-limit backend cannot freeze the app",
             "Every call to the shared rate-limit backend gives up within a second.",
@@ -5795,9 +5817,11 @@ def _run_verification_background(run_id):
 def admin_project_status():
     _require_admin_secret()
     health = _compute_system_health()
-    latest = db.session.query(VerificationRun).order_by(VerificationRun.id.desc()).first()
-
     system_ok = health["database"] == "healthy"
+    # With the database down there is no last run to read, and asking for one
+    # turned the "red" this endpoint exists to report into a 500.
+    latest = (db.session.query(VerificationRun).order_by(VerificationRun.id.desc()).first()
+              if system_ok else None)
     verification_stale = (
         latest is not None and latest.finished_at is not None
         and (datetime.utcnow() - latest.finished_at) > timedelta(hours=24)
@@ -6150,6 +6174,10 @@ def login():
     username, password = fields
 
     user = User.query.filter_by(username=username).first()
+    if user is None and username != username.strip():
+        # Registration drops spaces around the name (phone keyboards add one),
+        # so typing the same thing here has to find the same account.
+        user = User.query.filter_by(username=username.strip()).first()
     # Always run a hash comparison — against a fixed dummy when the user doesn't
     # exist — so response time doesn't reveal whether the username is valid. The
     # error is deliberately ambiguous (never reveals whether the username exists).
@@ -6629,7 +6657,7 @@ def export_my_data():
     completions = db.session.execute(
         db.select(DailyCompletion.date, DailyCompletion.exercise_key)
         .where(DailyCompletion.user_id == user_id)
-        .order_by(DailyCompletion.date.desc()).limit(500)
+        .order_by(DailyCompletion.date.desc())      # all of it: this is "everything"
     ).all()
     coach_turns = db.session.execute(
         db.select(CoachTurn.role, CoachTurn.content, CoachTurn.created_at)
@@ -6739,14 +6767,14 @@ def export_my_data():
                            for slot in m.slots]}
             for m in db.session.execute(
                 db.select(DailyMission).where(DailyMission.user_id == user_id)
-                .order_by(DailyMission.mission_date.desc()).limit(500)
+                .order_by(DailyMission.mission_date.desc())
             ).scalars().all()
         ],
         "effort_choices": [
             {"date": d.isoformat(), "level": lv} for d, lv in db.session.execute(
                 db.select(DailyEffort.date, DailyEffort.level)
                 .where(DailyEffort.user_id == user_id)
-                .order_by(DailyEffort.date.desc()).limit(500)
+                .order_by(DailyEffort.date.desc())
             ).all()
         ],
         "exercise_completions": [
@@ -8357,14 +8385,38 @@ PHOTO_CAPTION_MAX = 140
 # approach this; an abusive account hits a clear wall instead of a bill.
 PHOTO_TEAM_QUOTA_BYTES = 150 * 1024 * 1024      # 150 MB of live photos per team
 
-# JPEG markers that carry no pixel data. APP1 is EXIF (GPS, timestamps, device,
-# and on some phones a thumbnail of the ORIGINAL unfiltered frame), APP2 is ICC,
-# APP13 is Photoshop/IPTC, and COM is a free-text comment. All go.
-_JPEG_DROP_MARKERS = set(range(0xE0, 0xF0)) | {0xFE}
 # Start-of-frame markers carry the dimensions. DHT/JPG/DAC are not SOF despite
 # sitting in the same numeric range.
 _JPEG_SOF_MARKERS = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+# The only segments kept: what a decoder needs to draw the picture. SOFn, DHT,
+# DAC, SOS, DQT, DNL, DRI, DHP, EXP. Everything else goes: APP1 is EXIF (GPS,
+# timestamps, device, and on some phones a thumbnail of the ORIGINAL unfiltered
+# frame), APP2 is ICC or further pictures, APP13 is Photoshop/IPTC, COM is free
+# text, and a reserved marker can only be carrying something that is not image.
+_JPEG_KEEP_MARKERS = _JPEG_SOF_MARKERS | {0xC4, 0xCC, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF}
+
+
+def _jpeg_scan_end(raw, i):
+    """Index of the first real marker at or after `i`, inside scan data.
+
+    Within a scan, FF 00 is a data byte and FF D0-D7 are restart markers that
+    belong to it; any other FF xx ends it. A trailing lone FF, or a run of FF
+    fill, is not scan data either. len(raw) when the file just stops."""
+    n = len(raw)
+    while True:
+        i = raw.find(b"\xff", i)
+        if i == -1:
+            return n
+        j = i
+        while j < n and raw[j] == 0xFF:
+            j += 1
+        if j >= n:
+            return i
+        if raw[j] == 0x00 or 0xD0 <= raw[j] <= 0xD7:
+            i = j + 1
+            continue
+        return i
 
 
 class PhotoRejected(Exception):
@@ -8374,10 +8426,14 @@ class PhotoRejected(Exception):
 def sanitize_jpeg(raw):
     """Validate a JPEG and return (clean_bytes, width, height).
 
-    Rebuilds the file: every segment is re-emitted except the metadata ones, so
-    anything the parser does not understand cannot survive by being copied
-    verbatim. Raises PhotoRejected on anything that is not a decodable JPEG --
-    including a file that merely starts with the right two bytes.
+    Rebuilds the file from the segments a decoder needs (_JPEG_KEEP_MARKERS),
+    all the way through every scan to the FIRST end-of-image, so nothing else
+    can survive by being copied verbatim. It used to stop parsing at the first
+    scan and copy the rest up to the last FF D9, which kept EXIF between the
+    scans of a progressive photo and whole extra photos appended by the camera
+    (audit 2026-12-22). Raises PhotoRejected on anything that is not a
+    decodable JPEG -- including a file that merely starts with the right two
+    bytes.
     """
     if len(raw) < 4:
         raise PhotoRejected("that file is too small to be a photo")
@@ -8386,6 +8442,7 @@ def sanitize_jpeg(raw):
 
     out = bytearray(b"\xff\xd8")
     width = height = None
+    ended = in_scan = False
     i = 2
     n = len(raw)
 
@@ -8396,12 +8453,14 @@ def sanitize_jpeg(raw):
         while i < n and raw[i] == 0xFF:
             i += 1
         if i >= n:
+            if in_scan:
+                break                           # cut off in the picture data
             raise PhotoRejected("that image ends unexpectedly")
         marker = raw[i]
         i += 1
 
-        if marker == 0xD9:                      # EOI
-            out += b"\xff\xd9"
+        if marker == 0xD9:                      # EOI: whatever follows is not this picture
+            ended = True
             break
         if 0xD0 <= marker <= 0xD7:              # RSTn: standalone, no length
             out += bytes((0xFF, marker))
@@ -8415,21 +8474,26 @@ def sanitize_jpeg(raw):
         payload = raw[i + 2: i + seg_len]
 
         if marker in _JPEG_SOF_MARKERS:
-            if len(payload) < 5:
+            # One frame, one size. A second header would replace the size
+            # checked below while a phone still draws the first.
+            if len(payload) < 5 or width is not None:
                 raise PhotoRejected("that image is damaged or not a JPEG")
             height = (payload[1] << 8) | payload[2]
             width = (payload[3] << 8) | payload[4]
 
-        if marker not in _JPEG_DROP_MARKERS:
+        if marker in _JPEG_KEEP_MARKERS:
             out += bytes((0xFF, marker, raw[i], raw[i + 1])) + payload
 
         i += seg_len
 
-        if marker == 0xDA:                      # SOS: entropy data runs to EOI
-            rest = raw[i:]
-            end = rest.rfind(b"\xff\xd9")
-            out += rest[:end + 2] if end != -1 else rest + b"\xff\xd9"
-            break
+        if marker == 0xDA:                      # SOS: entropy data follows it
+            in_scan = True
+            end = _jpeg_scan_end(raw, i)
+            out += raw[i:end]
+            i = end
+
+    if ended or in_scan:                        # a cut-off photo is closed
+        out += b"\xff\xd9"
 
     if width is None or height is None:
         raise PhotoRejected("that file isn't a readable photo")
@@ -9937,6 +10001,9 @@ def join_team(team_id):
                 db.session.commit()
             except IntegrityError:
                 db.session.rollback()
+        elif _join_request_was_answered(exists):
+            exists.created_at = datetime.utcnow()       # a new request, on the old row
+            db.session.commit()
         return jsonify(_JOIN_PENDING_BODY | {"team_id": team_id}), 202
 
     _admit_member(team_id, user_id)
@@ -9959,11 +10026,36 @@ _JOIN_PENDING_BODY = {
 }
 
 
+def _join_request_was_answered(req):
+    """Did this person join the team after asking?
+
+    Joining or leaving drops the request now, but until 2026-12-24 it was left
+    behind, and approving such a row put somebody back in a team they had left
+    without their asking again (DB-03)."""
+    return db.session.execute(
+        db.select(TeamMoment.id).where(
+            TeamMoment.team_id == req.team_id, TeamMoment.subject_user_id == req.user_id,
+            TeamMoment.moment_type == 'member_joined',
+            TeamMoment.occurred_at >= req.created_at).limit(1)
+    ).first() is not None
+
+
+def _drop_join_request(team_id, user_id):
+    """Forget this person's waiting request for this team, if there is one."""
+    db.session.execute(db.delete(TeamJoinRequest).where(
+        TeamJoinRequest.team_id == team_id, TeamJoinRequest.user_id == user_id))
+
+
 def _admit_member(team_id, user_id):
     """Add the membership and its announcements (caller holds the locks and
     commits). Only reached through _lock_open_team: nobody joins an empty
     team, which _lock_open_team relies on (it reads "empty" before taking
-    the lock)."""
+    the lock).
+
+    Any request they had waiting is answered by this. Joining directly used to
+    leave it behind, and approving it after they had left put them back in
+    without their asking (audit 2026-12-22)."""
+    _drop_join_request(team_id, user_id)
     db.session.add(TeamMembership(team_id=team_id, user_id=user_id))
     create_team_moment(team_id, 'member_joined', subject_user_id=user_id)
     create_rickie_team_message(team_id, 'member_joined')
@@ -10016,6 +10108,19 @@ def _pending_join_request_count(team_id):
     ).scalar() or 0
 
 
+def _may_run_team(team, user_id):
+    """Is this person the team's owner AND still in it?
+
+    An owner can be out of the team they own: moderation removed them, or they
+    left before owners had to hand a team on. The owner's powers used to look
+    only at created_by_user_id, so a removed owner could take a new invite code
+    and walk back in (PR-04, 2026-12-24)."""
+    return team.created_by_user_id == user_id and db.session.execute(
+        db.select(TeamMembership.id).where(TeamMembership.team_id == team.id,
+                                           TeamMembership.user_id == user_id)
+    ).first() is not None
+
+
 @app.route('/api/teams/<int:team_id>/join-requests', methods=['GET'])
 @jwt_required()
 @requires_capability(CAP_TEAMS)
@@ -10025,7 +10130,7 @@ def list_join_requests(team_id):
     team = db.session.get(Team, team_id)
     if team is None:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     rows = db.session.execute(
         db.select(TeamJoinRequest).where(TeamJoinRequest.team_id == team_id)
@@ -10089,12 +10194,21 @@ def decide_join_request(team_id, request_id):
     team = _lock_open_team(team_id)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     suspended = _require_social_privileges(user_id)
     if suspended:
         return suspended
-    req = db.session.get(TeamJoinRequest, request_id)
+    # Read it AGAIN from the database, now that the locks are held: while this
+    # waited, the same request may have been declined in another tab, or
+    # cancelled by a new code. session.get() would hand back the copy loaded
+    # above without asking, and the person was then let in (audit 2026-12-22).
+    req = db.session.execute(
+        db.select(TeamJoinRequest).where(TeamJoinRequest.id == request_id,
+                                         TeamJoinRequest.team_id == team_id,
+                                         TeamJoinRequest.user_id == requester_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).scalar_one_or_none()
     if req is None:
         abort(404)
     db.session.delete(req)
@@ -10123,6 +10237,9 @@ def decide_join_request(team_id, request_id):
     if already is not None:
         db.session.commit()
         return jsonify({"message": "Already a member"}), 200
+    if _join_request_was_answered(req):
+        db.session.commit()         # it goes; they have not asked since
+        abort(404)
     count_cap = _user_team_count_cap(requester)
     if count_cap is not None and db.session.execute(
             db.select(db.func.count(TeamMembership.id))
@@ -10295,6 +10412,9 @@ def leave_team(team_id):
                 _stage_team_owner_change(team, None, "owner_left_kept")
 
     db.session.delete(membership)
+    # Leaving is a no to any request of theirs still lying around (rows from
+    # before _admit_member cleared them).
+    _drop_join_request(team_id, user_id)
     create_team_moment(team_id, 'member_left', subject_user_id=user_id)
     db.session.commit()
 
@@ -10323,7 +10443,7 @@ def remove_team_member(team_id, member_user_id):
     team = _lock_open_team(team_id)     # empty reads as deleted (PR #23 D1)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     # Owner decision #1, P7: a suspended owner KEEPS the team (suspension is
     # reversible and can be appealed) but cannot use its admin powers while
@@ -10397,7 +10517,7 @@ def transfer_team_ownership(team_id):
     team = _lock_open_team(team_id)     # empty reads as deleted (PR #23 D1)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
     if locked[new_owner] is None or new_owner not in _team_member_ids_in_order(team_id):
         return jsonify({"error": "new_owner_not_a_member",
@@ -10426,7 +10546,7 @@ def rotate_team_invite(team_id):
     team = _lock_open_team(team_id)     # empty reads as deleted (PR #23 D1)
     if not team:
         abort(404)
-    if team.created_by_user_id != user_id:
+    if not _may_run_team(team, user_id):
         return jsonify({"error": "Forbidden"}), 403
 
     suspended = _require_social_privileges(user_id)
@@ -11073,6 +11193,12 @@ def get_team_messages(team_id):
 def post_team_message(team_id):
     user_id = int(get_jwt_identity())
 
+    # The person's lock before the checks: whoever removes or suspends somebody
+    # holds it, so nothing of theirs lands after "removed" was answered
+    # (RACE-01, 2026-12-24).
+    if _lock_user(user_id) is None:
+        abort(404)
+
     membership = db.session.execute(
         db.select(TeamMembership).where(TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
     ).scalar_one_or_none()
@@ -11086,8 +11212,6 @@ def post_team_message(team_id):
     # Ownerless teams are read-only (owner decision #1, P4-safety (b)). The
     # person, then the team FOR SHARE: the global lock order, and a change to
     # ownerless cannot land between this check and the insert.
-    if _lock_user(user_id) is None:
-        abort(404)
     read_only = _refuse_if_team_read_only(team_id)
     if read_only:
         return read_only
@@ -11176,6 +11300,20 @@ def create_team_challenge(team_id):
         return jsonify({"error": "User not found"}), 404
     if target_user_id is not None and target_user_id not in alive:
         db.session.rollback()
+        return jsonify({"error": "not_a_team_member"}), 400
+    # Again under the locks: either of them may have been removed, suspended,
+    # blocked or locked as a child while this waited (RACE-01, 2026-12-24).
+    still_in = set(db.session.execute(
+        db.select(TeamMembership.user_id).where(
+            TeamMembership.team_id == team_id, TeamMembership.user_id.in_(alive))).scalars())
+    if user_id not in still_in:
+        return jsonify({"error": "Forbidden"}), 403
+    suspended = _require_social_privileges(user_id)
+    if suspended:
+        return suspended
+    if target_user_id is not None and (target_user_id not in still_in
+                                       or _is_blocked_between(user_id, target_user_id)
+                                       or _child_band_ids({target_user_id})):
         return jsonify({"error": "not_a_team_member"}), 400
     # Read-only when ownerless (owner decision #1); after the people's locks.
     read_only = _refuse_if_team_read_only(team_id)
@@ -11441,6 +11579,10 @@ def upload_team_photo(team_id):
     """
     user_id = int(get_jwt_identity())
 
+    # The person's lock before the checks, as in post_team_message.
+    if _lock_user(user_id) is None:
+        abort(404)
+
     membership = db.session.execute(
         db.select(TeamMembership).where(
             TeamMembership.team_id == team_id, TeamMembership.user_id == user_id)
@@ -11454,8 +11596,6 @@ def upload_team_photo(team_id):
 
     # Read-only when ownerless (owner decision #1): the person, then the team
     # FOR SHARE, before the upload is even read.
-    if _lock_user(user_id) is None:
-        abort(404)
     read_only = _refuse_if_team_read_only(team_id)
     if read_only:
         return read_only
@@ -11707,6 +11847,11 @@ REPORT_CATEGORIES = (
 # See docs/moderation/policy.md -- OPEN DECISION 2 if this should widen.
 AUTO_RESTRICT_CATEGORIES = ('child_safety',)
 
+# Reasons that still work, for what was sent BEFORE it, after the sender has
+# blocked the reporter (owner decision 2026-12-23). child_safety is not here
+# because no block stops it at all.
+BEFORE_BLOCK_CATEGORIES = ('threats', 'harassment')
+
 SUBJECT_TYPES = ('user', 'message', 'photo', 'challenge', 'coach_reply')
 
 # Reporting one of Rickie's replies (owner decision 2026-12-18, NS1). Its own
@@ -11854,15 +11999,15 @@ def _blocked_ids_for(user_id):
     return out
 
 
-def _blocked_by(blocker_user_id, blocked_user_id):
-    """True if `blocker_user_id` has blocked `blocked_user_id` (one direction)."""
+def _blocked_at(blocker_user_id, blocked_user_id):
+    """When `blocker_user_id` blocked `blocked_user_id`, or None if they have not."""
     if blocker_user_id is None or blocked_user_id is None:
-        return False
+        return None
     return db.session.execute(
-        db.select(db.func.count(UserBlock.id)).where(
+        db.select(UserBlock.created_at).where(
             UserBlock.blocker_user_id == blocker_user_id,
             UserBlock.blocked_user_id == blocked_user_id)
-    ).scalar() > 0
+    ).scalar_one_or_none()
 
 
 def _is_blocked_between(a_user_id, b_user_id):
@@ -11924,6 +12069,19 @@ def _social_suspension_for(user_id):
                                reason='lookup_failed')
 
 
+def _live_restrictions_of(user_id, kind):
+    """This person's restrictions of one kind that are in force now: not lifted,
+    and not past their end date."""
+    return db.session.execute(
+        db.select(UserRestriction).where(
+            UserRestriction.user_id == user_id,
+            UserRestriction.kind == kind,
+            UserRestriction.lifted_at.is_(None),
+            db.or_(UserRestriction.expires_at.is_(None),
+                   UserRestriction.expires_at > datetime.utcnow()))
+    ).scalars().all()
+
+
 def _require_social_privileges(user_id):
     """Returns a (response, status) tuple to return, or None to continue.
 
@@ -11941,7 +12099,8 @@ def _require_social_privileges(user_id):
     }), 403
 
 
-def _resolve_reportable_content(user_id, subject_type, subject_ref):
+def _resolve_reportable_content(user_id, subject_type, subject_ref, ignore_blocks=False,
+                                allow_before_block=False):
     """Find the content, establish where it lives, and decide whether this
     person is allowed to see it. Returns a dict, or None.
 
@@ -12052,8 +12211,20 @@ def _resolve_reportable_content(user_id, subject_type, subject_ref):
     # reporter's OWN blocks are ignored (tester round 1, S4): blocking someone
     # first and then reporting what they sent used to be a 404, so the safer
     # order of actions lost the evidence.
-    if author_id is not None and _blocked_by(author_id, user_id):
-        return None
+    #
+    # `ignore_blocks` is for urgent child-safety reports, which stay available
+    # to everybody, always (owner decision, see create_report). Without it an
+    # offender could send something to a child, block them, and make their
+    # report a 404 (audit 2026-12-22). Every other limit above still applies.
+    #
+    # `allow_before_block` is for threats and harassment (owner decision
+    # 2026-12-23): what the author sent up to the moment they blocked this
+    # reporter was in the reporter's thread, so blocking them does not take it
+    # out of reach. What came after the block never was, and stays a 404.
+    if not ignore_blocks:
+        blocked_at = _blocked_at(author_id, user_id)
+        if blocked_at is not None and not (allow_before_block and created_at <= blocked_at):
+            return None
 
     context["team_id"] = team_id
     return {"team_id": team_id, "author_id": author_id,
@@ -12065,21 +12236,28 @@ PERSON_REPORT_MESSAGE_LIMIT = 20
 
 def _person_report_messages(reporter_id, reported_user_id, team_id):
     """The reported person's latest text messages in `team_id` that the
-    reporter could see (sent after the reporter joined), oldest first."""
+    reporter could see (sent after the reporter joined), oldest first.
+
+    If that person has blocked the reporter, it stops at the block. The
+    reporter saw nothing later, and otherwise a sender could block somebody
+    and push a threat out of the copy by posting enough after it."""
     joined = db.session.execute(
         db.select(TeamMembership.joined_at).where(
             TeamMembership.team_id == team_id, TeamMembership.user_id == reporter_id)
     ).scalar_one_or_none()
     if joined is None or reported_user_id is None:
         return []
+    q = db.select(TeamMessage).where(
+        TeamMessage.team_id == team_id,
+        TeamMessage.sender_user_id == reported_user_id,
+        TeamMessage.sender_type == 'user',
+        TeamMessage.photo_id.is_(None), TeamMessage.challenge_id.is_(None),
+        TeamMessage.created_at >= joined)
+    blocked_at = _blocked_at(reported_user_id, reporter_id)
+    if blocked_at is not None:
+        q = q.where(TeamMessage.created_at <= blocked_at)
     rows = db.session.execute(
-        db.select(TeamMessage).where(
-            TeamMessage.team_id == team_id,
-            TeamMessage.sender_user_id == reported_user_id,
-            TeamMessage.sender_type == 'user',
-            TeamMessage.photo_id.is_(None), TeamMessage.challenge_id.is_(None),
-            TeamMessage.created_at >= joined)
-        .order_by(TeamMessage.created_at.desc()).limit(PERSON_REPORT_MESSAGE_LIMIT)
+        q.order_by(TeamMessage.created_at.desc()).limit(PERSON_REPORT_MESSAGE_LIMIT)
     ).scalars().all()
     return list(reversed(rows))
 
@@ -12114,6 +12292,39 @@ def _share_a_team(user_id, other_user_id):
         db.select(TeamMembership.id).where(TeamMembership.user_id == other_user_id,
                                            TeamMembership.team_id.in_(mine)).limit(1)
     ).first() is not None
+
+
+def _was_seen_in_team(user_id, other_user_id, team_id=None):
+    """True when `other_user_id` left something in a team `user_id` is in now
+    (in `team_id`, when given) at or after the moment `user_id` joined it: a
+    message, photo or challenge, or a team moment naming them, which includes
+    the "left the team" one.
+
+    For blocking and reporting somebody who has since left or been removed
+    (audit 2026-12-22: leaving put a person out of reach of both). No
+    membership history is kept, so this reads what they left behind. It uses
+    the same `joined_at` line as the thread and the team history, and skips
+    hidden members, so it never confirms anybody this account could not
+    already see there: a stranger, a missing id and somebody who left before
+    `user_id` joined all answer False.
+    """
+    mine = db.select(TeamMembership.team_id, TeamMembership.joined_at).where(
+        TeamMembership.user_id == user_id)
+    if team_id is not None:
+        mine = mine.where(TeamMembership.team_id == team_id)
+    mine = mine.subquery()
+    for model, person, when in (
+            (TeamMessage, TeamMessage.sender_user_id, TeamMessage.created_at),
+            (TeamMoment, TeamMoment.subject_user_id, TeamMoment.occurred_at),
+            (TeamPhoto, TeamPhoto.sender_user_id, TeamPhoto.created_at),
+            (TeamChallenge, TeamChallenge.created_by_user_id, TeamChallenge.created_at)):
+        if db.session.execute(
+            db.select(model.id).join(mine, mine.c.team_id == model.team_id)
+            .where(person == other_user_id, when >= mine.c.joined_at,
+                   _visible_person_clause(person)).limit(1)
+        ).first() is not None:
+            return True
+    return False
 
 
 @app.route('/api/blocks', methods=['GET'])
@@ -12156,12 +12367,14 @@ def create_block(target_user_id):
         db.select(UserBlock).where(UserBlock.blocker_user_id == user_id,
                                    UserBlock.blocked_user_id == target_user_id)
     ).scalar_one_or_none()
-    # Only a current teammate can be blocked. Creating a row for any real id
+    # Only a teammate can be blocked: a current one, or one who has left but
+    # was seen in the team (_was_seen_in_team). Creating a row for any real id
     # made GET /api/blocks an oracle: it listed the row, with the person's
     # name, so the 204 above hid nothing. A stranger and a missing id now
     # leave the same trace, which is none. Blocking is only offered from a
     # team roster, so nobody the product lets you meet is out of reach.
-    if exists is None and _share_a_team(user_id, target_user_id):
+    if exists is None and (_share_a_team(user_id, target_user_id)
+                           or _was_seen_in_team(user_id, target_user_id)):
         db.session.add(UserBlock(blocker_user_id=user_id, blocked_user_id=target_user_id))
         try:
             db.session.commit()
@@ -12230,13 +12443,7 @@ def create_report():
     # reports. Restricting reporting is already reviewer-established rather
     # than inferred, which is what keeps the remaining categories defensible.
     if category not in AUTO_RESTRICT_CATEGORIES:
-        restricted = db.session.execute(
-            db.select(UserRestriction).where(
-                UserRestriction.user_id == user_id,
-                UserRestriction.kind == 'reporting_restricted',
-                UserRestriction.lifted_at.is_(None))
-        ).scalars().first()
-        if restricted is not None:
+        if _live_restrictions_of(user_id, 'reporting_restricted'):
             return jsonify({
                 "error": "Reporting is paused on your account while a reviewer "
                          "looks at it. Urgent child-safety reports and blocking "
@@ -12263,7 +12470,9 @@ def create_report():
             return jsonify({"error": "team_id is required to report a person."}), 400
         # Reporting a PERSON still goes through the team you share, because
         # without it the route takes any user id and becomes an existence
-        # oracle. Both memberships are checked against the database.
+        # oracle. Both memberships are checked against the database; for the
+        # reported person, having been seen in the team counts too, so leaving
+        # is not a way out of being reported.
         mine = db.session.execute(
             db.select(TeamMembership).where(TeamMembership.team_id == claimed_team_id,
                                             TeamMembership.user_id == user_id)
@@ -12275,14 +12484,17 @@ def create_report():
                 TeamMembership.team_id == claimed_team_id,
                 TeamMembership.user_id == reported_user_id)
         ).scalar()
-        if not shares_team:
+        if not shares_team and not _was_seen_in_team(user_id, reported_user_id, claimed_team_id):
             return jsonify({"error": "Forbidden"}), 403
         team_id = claimed_team_id
         resolved = None
     else:
         if subject_ref is None:
             return jsonify({"error": "subject_ref is required for content reports."}), 400
-        resolved = _resolve_reportable_content(user_id, subject_type, subject_ref)
+        resolved = _resolve_reportable_content(
+            user_id, subject_type, subject_ref,
+            ignore_blocks=category in AUTO_RESTRICT_CATEGORIES,
+            allow_before_block=category in BEFORE_BLOCK_CATEGORIES)
         if resolved is None:
             # One answer for every refusal -- missing, someone else's, before
             # you joined, deleted, expired, already withheld. Distinguishing
@@ -12730,9 +12942,11 @@ def admin_photo_evidence(public_id):
         audit('purged' if row.purged_at else 'unavailable')
         return jsonify({"error": "evidence_unavailable",
                         "reason": row.unavailable_reason or 'purged'}), 404
-    if row.expires_at <= datetime.utcnow():
+    if row.expires_at <= datetime.utcnow() and not report.legal_hold:
         # Past its retention window but not yet swept. Refuse rather than
         # serve: the sweep's timing must not decide whether a promise holds.
+        # A legal hold suspends that window (policy, decision 6), so held
+        # evidence stays readable: keeping it unopenable served nobody.
         audit('purged')
         return jsonify({"error": "evidence_unavailable", "reason": "expired"}), 404
 
@@ -12776,9 +12990,16 @@ def admin_legal_hold(public_id):
     report = _load_report_for_action(public_id)
     if report is None:
         abort(404)
-    data = request.get_json(silent=True) or {}
-    hold = bool(data.get('hold'))
-    reason = (data.get('reason') or '').strip()[:200]
+    # `hold` has to be said outright. Reading it as bool(...) meant an empty
+    # body, malformed JSON or a misspelled key RELEASED the hold, and the next
+    # sweep then deleted what it was protecting (audit 2026-12-22).
+    data = request.get_json(silent=True)
+    hold = data.get('hold') if isinstance(data, dict) else None
+    if not isinstance(hold, bool):
+        db.session.rollback()
+        return jsonify({"error": "hold must be true (set) or false (release).",
+                        "code": "hold_required"}), 400
+    reason = str(data.get('reason') or '').strip()[:200]
     if hold and not reason:
         return jsonify({"error": "A legal hold requires a reason."}), 400
     report.legal_hold = hold
@@ -12797,6 +13018,8 @@ MODERATION_ACTIONS = (
     'escalate',
     'restrict_reporting',
     'lift_reporting_restriction',
+    'restrict_reporter',
+    'lift_reporter_restriction',
     'restrict_content',
     'unrestrict_content',
     'suspend_social',
@@ -12804,6 +13027,31 @@ MODERATION_ACTIONS = (
     'remove_from_team',
 )
 COACH_REPLY_ACTIONS = ('dismiss', 'escalate')
+# These act on whoever FILED the report; every other action is about the
+# person or content it names (owner decision 2026-12-23).
+REPORTER_ACTIONS = ('restrict_reporter', 'lift_reporter_restriction')
+
+
+def _content_holds_of(report):
+    """The unlifted content restrictions this report created."""
+    return db.session.execute(
+        db.select(ContentRestriction).where(
+            ContentRestriction.report_id == report.id,
+            ContentRestriction.lifted_at.is_(None))
+    ).scalars().all()
+
+
+def _lift_content_holds_of(report, now):
+    """Lift the content restrictions THIS report created, and only those.
+
+    Two people can report the same message. Lifting by (subject_type,
+    subject_ref) -- which is what this did first -- meant dismissing one
+    report un-hid content another report was still holding, including an
+    unreviewed child_safety hold. The content stays hidden while any unlifted
+    row remains, because `_is_content_restricted` asks whether ANY exists.
+    """
+    for r in _content_holds_of(report):
+        r.lifted_at = now
 
 
 @app.route('/api/admin/reports/<string:public_id>/action', methods=['POST'])
@@ -12849,7 +13097,8 @@ def admin_report_action(public_id):
     # A caller may still pass the values; they must match. Sending something
     # else is refused rather than ignored, so a mistaken operator script fails
     # loudly instead of silently moderating the wrong person.
-    target_user_id = report.reported_user_id
+    target_user_id = (report.reporter_user_id if action in REPORTER_ACTIONS
+                      else report.reported_user_id)
     team_id = report.team_id
     claimed_user = _int_or_none(data.get('target_user_id'))
     if claimed_user is not None and claimed_user != target_user_id:
@@ -12869,7 +13118,21 @@ def admin_report_action(public_id):
     # on this one. See docs/moderation/policy.md, OPEN DECISION 7.
     now = datetime.utcnow()
 
+    # Dismissing a report shows what it hid. A closed report that still hides
+    # something was decided that way on purpose, so a second click from a tab
+    # left open must not undo it (MOD-01, 2026-12-24).
+    if action in ('dismiss', 'restrict_reporter') and report.status != 'pending' \
+            and _content_holds_of(report):
+        return jsonify({
+            "error": "This report was already decided and still hides its content. "
+                     "To show it again, use Un-restrict this content (unrestrict_content).",
+            "code": "already_decided",
+        }), 409
+
     if action == 'dismiss':
+        # A dismissed report hides nothing (owner decision 2026-12-23). It
+        # used to leave the content hidden until a second, separate action.
+        _lift_content_holds_of(report, now)
         report.status = 'closed'
         report.disposition = 'dismissed'
         report.reviewed_at = now
@@ -12880,12 +13143,7 @@ def admin_report_action(public_id):
         # One restriction per report. If this report already has a live one
         # (the automatic child_safety hold), it stays; a second row would just
         # have to be lifted twice.
-        mine = db.session.execute(
-            db.select(ContentRestriction).where(
-                ContentRestriction.report_id == report.id,
-                ContentRestriction.lifted_at.is_(None))
-        ).scalars().first()
-        if mine is None:
+        if not _content_holds_of(report):
             db.session.add(ContentRestriction(
                 report_id=report.id,
                 subject_type=report.subject_type, subject_ref=report.subject_ref,
@@ -12895,25 +13153,11 @@ def admin_report_action(public_id):
         report.reviewed_at = now
 
     elif action == 'unrestrict_content':
-        # ONLY the rows this report created.
-        #
-        # Two people can report the same message. Lifting by (subject_type,
-        # subject_ref) -- which is what this did first -- meant dismissing one
-        # report un-hid content another report was still holding, including an
-        # unreviewed child_safety hold. The content stays hidden while any
-        # unlifted row remains, because `_is_content_restricted` asks whether
-        # ANY exists.
-        rows = db.session.execute(
-            db.select(ContentRestriction).where(
-                ContentRestriction.report_id == report.id,
-                ContentRestriction.lifted_at.is_(None))
-        ).scalars().all()
-        for r in rows:
-            r.lifted_at = now
+        _lift_content_holds_of(report, now)
         still_held = _is_content_restricted(report.subject_type, report.subject_ref)
         report.status = 'closed'
         report.disposition = ('content_allowed' if not still_held
-                              else 'content_allowed_other_holds_remain')
+                              else 'allowed_still_held')     # VARCHAR(24)
         report.reviewed_at = now
 
     elif action == 'suspend_social':
@@ -12922,7 +13166,7 @@ def admin_report_action(public_id):
         if _social_suspension_for(target_user_id) is None:
             db.session.add(UserRestriction(
                 user_id=target_user_id, kind='social_suspended',
-                reason=report.category))
+                reason=report.category, created_at=now))
         report.status = 'closed'
         report.disposition = 'user_suspended'
         report.reviewed_at = now
@@ -12953,8 +13197,9 @@ def admin_report_action(public_id):
             # Membership only. Their streak, XP, acorns and mission history are
             # untouched, and so is every other team they are in.
             db.session.delete(membership)
-            # And the code they know no longer lets them back in (S5).
-            _rotate_invite_code_locked(team_id, target_user_id)
+        # And the code they know no longer lets them back in (S5) -- also when
+        # they left before the review: they still know it.
+        _rotate_invite_code_locked(team_id, target_user_id)
         report.status = 'closed'
         report.disposition = 'removed_from_team'
         report.reviewed_at = now
@@ -12965,7 +13210,7 @@ def admin_report_action(public_id):
         # not a new clock.
         report.escalated_at = now
 
-    elif action == 'restrict_reporting':
+    elif action in ('restrict_reporting', 'restrict_reporter'):
         # Deliberate reporting abuse, established by a reviewer who wrote down
         # why -- never inferred from a count of dismissals.
         #
@@ -12973,6 +13218,11 @@ def admin_report_action(public_id):
         # one, and nothing in this system counts dismissals and acts on the
         # total. This branch requires a human to have looked and to leave a
         # note, which is the record an appeal is later judged against.
+        #
+        # 'restrict_reporting' is about the person the report names;
+        # 'restrict_reporter' is about the one who filed it. Same restriction,
+        # and the same two things always stay open to them: blocking, and
+        # urgent child-safety reports.
         if target_user_id is None:
             return jsonify({"error": "No user named."}), 400
         if not note:
@@ -12980,21 +13230,19 @@ def admin_report_action(public_id):
                 "error": "Restricting reporting requires a written reason.",
                 "code": "reason_required",
             }), 400
-        existing = db.session.execute(
-            db.select(UserRestriction).where(
-                UserRestriction.user_id == target_user_id,
-                UserRestriction.kind == 'reporting_restricted',
-                UserRestriction.lifted_at.is_(None))
-        ).scalars().first()
-        if existing is None:
+        if not _live_restrictions_of(target_user_id, 'reporting_restricted'):
             db.session.add(UserRestriction(
                 user_id=target_user_id, kind='reporting_restricted',
-                reason='reviewed_abuse'))
+                reason='reviewed_abuse', created_at=now))
+        if action == 'restrict_reporter':
+            # The report was false, so what it hid comes back, as on dismiss.
+            _lift_content_holds_of(report, now)
         report.status = 'closed'
-        report.disposition = 'reporting_restricted'
+        report.disposition = ('reporter_restricted' if action == 'restrict_reporter'
+                              else 'reporting_restricted')
         report.reviewed_at = now
 
-    elif action == 'lift_reporting_restriction':
+    elif action in ('lift_reporting_restriction', 'lift_reporter_restriction'):
         if target_user_id is None:
             return jsonify({"error": "No user named."}), 400
         for r in db.session.execute(
@@ -13005,14 +13253,14 @@ def admin_report_action(public_id):
         ).scalars().all():
             r.lifted_at = now
         report.status = 'closed'
-        report.disposition = 'reporting_restriction_lifted'
+        report.disposition = 'reporting_restored'     # VARCHAR(24)
         report.reviewed_at = now
 
     db.session.add(ModerationAction(
         report_id=report.id, actor='operator', action=action,
         target_user_id=target_user_id, team_id=team_id,
         subject_type=report.subject_type, subject_ref=report.subject_ref,
-        note=note))
+        note=note, created_at=now))
     db.session.commit()
 
     return jsonify({
@@ -13020,6 +13268,9 @@ def admin_report_action(public_id):
         "status": report.status,
         "disposition": report.disposition,
         "action": action,
+        # True after a dismiss when a different report still hides the content.
+        "content_restricted": bool(
+            report.subject_ref and _is_content_restricted(report.subject_type, report.subject_ref)),
     }), 200
 
 
@@ -13093,7 +13344,7 @@ def list_my_moderation_decisions():
 # creates a 'reporting_restricted' restriction) and using the wrong one
 # silently made reporting restrictions unappealable.
 APPEALABLE_ACTIONS = ('suspend_social', 'remove_from_team', 'restrict_content',
-                      'restrict_reporting')
+                      'restrict_reporting', 'restrict_reporter')
 
 
 @app.route('/api/appeals', methods=['POST'])
@@ -13156,6 +13407,54 @@ def admin_list_appeals():
     } for a in rows]), 200
 
 
+# A restriction and the decision that made it are written in one transaction.
+# Since 2026-12-22 they carry the same timestamp; before that each took its own
+# a moment apart, in either order. Nobody lifts and re-applies a suspension
+# inside this window, so within it they are the same event.
+_RESTRICTION_STAMP_SLACK = timedelta(seconds=5)
+
+_RESTRICTION_KIND_OF_ACTION = {'suspend_social': 'social_suspended',
+                               'restrict_reporting': 'reporting_restricted',
+                               'restrict_reporter': 'reporting_restricted'}
+
+
+def _live_restrictions_like(action):
+    """The person's live restrictions of the kind `action` produces."""
+    return _live_restrictions_of(action.target_user_id,
+                                 _RESTRICTION_KIND_OF_ACTION[action.action])
+
+
+def _another_decision_needs(restriction, action):
+    """Does a different standing decision also rely on this restriction?
+
+    A second suspension of somebody already suspended adds a decision but no
+    second row, so one row can carry several. A decision stands until its own
+    appeal is overturned. Overturning used to lift every live restriction of
+    the kind, undoing decisions nobody had looked at again (audit 2026-12-22).
+    A lift ends every decision before it, so one made just before the lift and
+    inside the slack does not count for a restriction made after it (MOD-03).
+    """
+    overturned = db.select(Appeal.action_id).where(Appeal.outcome == 'overturned')
+    kind = _RESTRICTION_KIND_OF_ACTION[action.action]
+    same_kind = [a for a, k in _RESTRICTION_KIND_OF_ACTION.items() if k == kind]
+    since = restriction.created_at - _RESTRICTION_STAMP_SLACK
+    last_lift = db.session.execute(
+        db.select(db.func.max(UserRestriction.lifted_at)).where(
+            UserRestriction.user_id == restriction.user_id,
+            UserRestriction.kind == kind,
+            UserRestriction.lifted_at <= restriction.created_at)).scalar()
+    if last_lift is not None:
+        since = max(since, last_lift)
+    return db.session.execute(
+        db.select(ModerationAction.id).where(
+            ModerationAction.id != action.id,
+            ModerationAction.action.in_(same_kind),
+            ModerationAction.target_user_id == action.target_user_id,
+            ModerationAction.created_at >= since,
+            ModerationAction.id.notin_(overturned)).limit(1)
+    ).first() is not None
+
+
 @app.route('/api/admin/appeals/<string:public_id>/decide', methods=['POST'])
 @_admin_secret_failures
 @_moderation_write_limit
@@ -13183,9 +13482,7 @@ def admin_decide_appeal(public_id):
                                  "can no longer be decided.",
                         "code": "appeal_withdrawn"}), 409
     # One decision per appeal (known issue K2, 2026-10-03). Deciding a closed
-    # appeal again is not harmless: "overturned" lifts EVERY active restriction
-    # of the action's kind, so re-deciding an old appeal would quietly lift a
-    # newer suspension made after it, while the trail recorded a second,
+    # appeal again is not harmless: the trail would record a second,
     # contradictory outcome. Checked under the row lock taken above, so two
     # operators deciding at once get one decision and one refusal.
     if appeal.status != 'open':
@@ -13199,17 +13496,16 @@ def admin_decide_appeal(public_id):
     now = datetime.utcnow()
     action = db.session.get(ModerationAction, appeal.action_id)
 
+    still_restricted = False
     if outcome == 'overturned':
-        if action.action in ('suspend_social', 'restrict_reporting'):
-            kind = ('social_suspended' if action.action == 'suspend_social'
-                    else 'reporting_restricted')
-            for r in db.session.execute(
-                db.select(UserRestriction).where(
-                    UserRestriction.user_id == appeal.user_id,
-                    UserRestriction.kind == kind,
-                    UserRestriction.lifted_at.is_(None))
-            ).scalars().all():
-                r.lifted_at = now
+        if action.action in _RESTRICTION_KIND_OF_ACTION:
+            for r in _live_restrictions_like(action):
+                if _another_decision_needs(r, action):
+                    still_restricted = True
+                elif r.created_at <= action.created_at + _RESTRICTION_STAMP_SLACK:
+                    r.lifted_at = now
+                else:
+                    still_restricted = True     # made later, for something else
         elif action.action == 'restrict_content' and action.report_id:
             for r in db.session.execute(
                 db.select(ContentRestriction).where(
@@ -13230,7 +13526,9 @@ def admin_decide_appeal(public_id):
         action='appeal_' + outcome, target_user_id=appeal.user_id,
         team_id=action.team_id, note=note))
     db.session.commit()
-    return jsonify({"appeal_id": appeal.public_id, "outcome": outcome}), 200
+    return jsonify({"appeal_id": appeal.public_id, "outcome": outcome,
+                    # True when another decision still restricts this person.
+                    "still_restricted": still_restricted}), 200
 
 
 # --- Coach v1 ---
@@ -13580,6 +13878,10 @@ def _validate_display_name(value):
     if len(cleaned) > _DISPLAY_NAME_MAX:
         return False, (f"That name is a bit long — {_DISPLAY_NAME_MAX} characters "
                        f"or fewer, please.")
+    # Teammates and Rickie would see it, and nobody who can help would. The
+    # page shows this answer word for word.
+    if _coach_is_crisis(cleaned):
+        return False, "We can't use that as your name. " + COACH_CRISIS_LINE
     if "@" in cleaned:
         return False, ("An email address isn't a good fit here — this is what "
                        "Rickie calls you out loud.")
@@ -13618,6 +13920,10 @@ def _safe_display_name(user):
     # Anthropic as the person's name. Only a display name the person set
     # themselves, and only when it looks like a name.
     if not chosen or len(chosen) > 40 or _UNSAFE_NAME.search(chosen):
+        return None
+    # A name saved before _validate_display_name refused these. The safety
+    # check reads the message, never the name, so it stays out of the prompt.
+    if _coach_is_crisis(chosen):
         return None
     return chosen
 
@@ -13757,7 +14063,7 @@ COACH_NOTE_TAXONOMY = {
     # health information is not ours to keep.
     "avoid_movements": {
         "jumping":    ("jumping", "jumps", "jump", "hopping", "high impact"),
-        "running":    ("running", "jogging"),
+        "running":    ("running", "run", "jogging", "jog"),
         "floor work": ("floor work", "floor exercises", "on the floor",
                        "getting down on the floor", "lying down"),
         "overhead":   ("overhead", "above my head", "arms up"),
@@ -13783,7 +14089,7 @@ _COACH_NOTE_SLOTS = ("activities", "avoid_movements", "session_prefs")
 # ages" does not.
 _LIKE_CUE = re.compile(
     r"\b(i (really |kind of |sort of )?(like|love|enjoy|prefer|fancy)"
-    r"|i'?m into|my favou?rite|i'?d rather|i always do|i like doing"
+    r"|i'?m into|my favou?rite|i'?d rather(?! not)|i always do|i like doing"
     r"|works best for me|i'?m best at)\b", re.I)
 
 _AVOID_CUE = re.compile(
@@ -13823,6 +14129,56 @@ _SENSITIVE_VETO = re.compile(
 _COACH_NOTE_MAX_PER_SLOT = 4
 
 
+_NEGATION = re.compile(r"\b(not|no more|never|avoid|hate|can'?t|cannot|unable|don'?t|won'?t)\b", re.I)
+# "... but I can't do it anymore": a refusal that points back instead of naming
+# the movement. It has to end there, or give its reason: "I can't wait for it"
+# and "I can't do it every day" are not refusals.
+_REFUSES_THAT = re.compile(
+    r"\b(?:can'?t|cannot|can not|not able to|unable to)"
+    r"(?:\s+(?:really|even|actually|physically))?"
+    r"(?:\s+(?:do|manage|handle)\s+(?:it|that|this|them|those))?"
+    r"(?:\s+(?:any ?more|any longer|right now|now|today|at the moment|at all|these days|yet))?"
+    r"(?:\W*$|\s+(?:because|cause|cos|since|due to|until)\b"
+    r"|\s+with (?:my|this|an?)\b(?: \w+){0,2} (?:knees?|ankles?|backs?|hips?|shoulders?|wrists?"
+    r"|foot|feet|legs?|arms?)\b)", re.I)
+_CLAUSE_BREAK = re.compile(r"[.,;!?\n]+|\b(?:but|although|though|however)\b|\band (?=i\b|i'|can'?t|don'?t|not\b)", re.I)
+_COACH_NOTE_WORDS = re.compile(r"\b(" + "|".join(
+    re.escape(w) for slot in COACH_NOTE_TAXONOMY.values() for words in slot.values() for w in words)
+    + r")\b", re.I)
+
+
+def _coach_note_clauses(text):
+    """[(what the cue is read from, what the words are read from)].
+
+    Normally one: the whole message. A message that says both what somebody
+    likes and what they do not is read clause by clause, or one cue applies to
+    every movement in it: "I love running but I can't do jumping" used to be
+    remembered as avoiding both. A clause with no cue of its own ("Jumping? I
+    can't do it") takes the next clause's when that one names no movement or
+    time, and otherwise the one before it. A refusal that points back ("...
+    but I can't do it anymore") is the cue for the last movement named.
+    """
+    if not (_LIKE_CUE.search(text) and _NEGATION.search(text)):
+        return [(text, text)]
+    parts = [c for c in _CLAUSE_BREAK.split(text) if c.strip()]
+    own = [c if (_NEGATION.search(c) or any(cue.search(c) for cue in _CUE_FOR_SLOT.values())) else None
+           for c in parts]
+    out = []
+    for i, words in enumerate(parts):
+        if _REFUSES_THAT.search(words) and not _COACH_NOTE_WORDS.search(words):
+            named = [j for j, (_, w) in enumerate(out) if _COACH_NOTE_WORDS.search(w)]
+            if named:
+                out[named[-1]] = ("I can't", out[named[-1]][1])
+                continue
+        cue = own[i]
+        if cue is None and i + 1 < len(parts) and own[i + 1] and not _COACH_NOTE_WORDS.search(parts[i + 1]):
+            cue = own[i + 1]
+        if cue is None and out:
+            cue = out[-1][0]
+        out.append((cue or "", words))
+    return out
+
+
 def _coach_note_extract(message):
     """Map the USER's message onto canonical tokens from COACH_NOTE_TAXONOMY.
 
@@ -13836,20 +14192,25 @@ def _coach_note_extract(message):
     Never called on Rickie's output.
     """
     found = {slot: [] for slot in _COACH_NOTE_SLOTS}
-    text = (message or "").strip()
+    # Phone keyboards type a curly apostrophe; the cues and the veto below are
+    # written with a straight one.
+    text = (message or "").replace("\u2019", "'").strip()
     if not text or _SENSITIVE_VETO.search(text):
         return found
 
-    low = " " + " ".join(text.lower().split()) + " "
-    for slot in _COACH_NOTE_SLOTS:
-        if not _CUE_FOR_SLOT[slot].search(text):
-            continue
-        for canonical, synonyms in COACH_NOTE_TAXONOMY[slot].items():
-            for synonym in synonyms:
-                if re.search(r"\b" + re.escape(synonym) + r"\b", low):
-                    if canonical not in found[slot]:
-                        found[slot].append(canonical)
-                    break
+    for cue, words in _coach_note_clauses(text):
+        low = " " + " ".join(words.lower().split()) + " "
+        for slot in _COACH_NOTE_SLOTS:
+            if not _CUE_FOR_SLOT[slot].search(cue):
+                continue
+            if slot != "avoid_movements" and _AVOID_CUE.search(cue) and not _LIKE_CUE.search(cue):
+                continue            # "I can't do mornings" is not how they like it
+            for canonical, synonyms in COACH_NOTE_TAXONOMY[slot].items():
+                for synonym in synonyms:
+                    if re.search(r"\b" + re.escape(synonym) + r"\b", low):
+                        if canonical not in found[slot]:
+                            found[slot].append(canonical)
+                        break
 
     # "I can't do running" is an avoid, not a favourite. When both readings fire
     # on the same token, the avoid wins — the cost of being wrong is asymmetric.
@@ -13922,6 +14283,10 @@ def _stage_coach_note(user_id, tokens):
         merged = _merge_note_tokens(slot, _json_list(getattr(note, slot)),
                                     tokens.get(slot, []))
         setattr(note, slot, json.dumps(merged))
+    # The avoid wins across messages too: "I can't do running" after "I love
+    # running" used to leave Rickie holding both.
+    avoid = _json_list(note.avoid_movements)
+    note.activities = json.dumps([t for t in _json_list(note.activities) if t not in avoid])
     db.session.flush()
 
 
@@ -14151,9 +14516,13 @@ def _delivery_capability(now=None):
     run = _last_notification_run(unattended_only=True)
     # A pass that FAILED proves the worker is alive, not that delivery works.
     # Counting it as fresh would turn a worker that survives its own failures
-    # (D42) into a permanent green.
+    # (D42) into a permanent green. Nor does a pass whose own service had no
+    # working channel, or only `console`: the cron's settings are entered
+    # separately from the ones read here (MOD-04, 2026-12-24).
+    undeliverable = bool(configured and run is not None and run.outcome == 'ok'
+                         and run.channel != channel.name[:24])
     worker_fresh = bool(
-        run is not None and run.outcome == 'ok'
+        run is not None and run.outcome == 'ok' and not undeliverable
         and (now - run.ran_at) <= timedelta(hours=DELIVERY_STALE_AFTER_HOURS))
     if config_problem:
         # A channel was CHOSEN and could not be built. Distinct from "nothing
@@ -14169,6 +14538,9 @@ def _delivery_capability(now=None):
     elif run is not None and run.outcome != 'ok':
         why = (f"the last unattended delivery pass FAILED "
                f"({run.error_type or 'unknown error'})")
+    elif undeliverable:
+        why = (f"the last unattended pass ({run.source}) had no working delivery "
+               f"channel; check that service's settings")
     elif not worker_fresh:
         why = ("a channel is configured but no unattended delivery pass has "
                "run recently")
@@ -14930,12 +15302,18 @@ _WORKER_STARTED_AT = None
 
 
 def _notice_backoff_minutes(notice):
-    """How long to wait before the next attempt. Bounded, never infinite."""
+    """How long to wait before the next attempt. Bounded, never infinite.
+
+    The kind's ceiling applies to EVERY attempt. It used to apply only once
+    the table ran out, so an urgent alert waited 60 and then 240 minutes at
+    its fifth and sixth tries (audit 2026-12-22).
+    """
+    ceiling = (_NOTIFY_URGENT_MAX_INTERVAL_M if notice.kind == 'urgent_filed'
+               else _NOTIFY_ORDINARY_MAX_INTERVAL_M)
     attempts = notice.attempts or 0
     if attempts < len(_NOTIFY_BACKOFF_MINUTES):
-        return _NOTIFY_BACKOFF_MINUTES[attempts]
-    return (_NOTIFY_URGENT_MAX_INTERVAL_M if notice.kind == 'urgent_filed'
-            else _NOTIFY_ORDINARY_MAX_INTERVAL_M)
+        return min(_NOTIFY_BACKOFF_MINUTES[attempts], ceiling)
+    return ceiling
 
 
 def _notice_is_due(notice, now):
@@ -15089,13 +15467,22 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
     real and documented rather than papered over.
     """
     now = now or datetime.utcnow()
+    began = time.monotonic()
+
+    def at():
+        """The time NOW, on `now`'s clock. A batch can outlast the lease (50
+        sends, each up to the provider timeout): stamping them all with the
+        batch's start made later claims expired the moment they were taken,
+        so a second runner could send the same notice."""
+        return now + timedelta(seconds=time.monotonic() - began)
+
     counts = {'delivered': 0, 'failed': 0, 'skipped': 0, 'contended': 0}
     if channel is None:
         channel = _notification_channel()
 
     if channel is not None:
         for candidate in _notices_for_delivery(now, limit):
-            if not _claim_notice(candidate.id, now):
+            if not _claim_notice(candidate.id, at()):
                 # Another worker got there first, or it was delivered between
                 # the scan and the claim. Either way it is not ours to send.
                 counts['contended'] += 1
@@ -15111,7 +15498,7 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
             except Exception:
                 # Composing a message must never abort the batch and take
                 # other notices' records down with it.
-                _record_notice_failure(notice, 'MessageError', now)
+                _record_notice_failure(notice, 'MessageError', at())
                 counts['failed'] += 1
                 continue
 
@@ -15121,7 +15508,7 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
                 if not receipt:
                     raise NotificationError('channel returned no receipt')
             except Exception as exc:
-                _record_notice_failure(notice, type(exc).__name__, now)
+                _record_notice_failure(notice, type(exc).__name__, at())
                 counts['failed'] += 1
                 continue
 
@@ -15130,8 +15517,7 @@ def _deliver_pending_notices(channel=None, now=None, limit=50,
             # nothing else.
             try:
                 notice.attempts = (notice.attempts or 0) + 1
-                notice.last_attempt_at = now
-                notice.delivered_at = now
+                notice.last_attempt_at = notice.delivered_at = at()
                 notice.channel = channel.name[:24]
                 notice.receipt = str(receipt)[:120]
                 notice.last_error = None
@@ -15280,6 +15666,11 @@ def moderation_notify_command(scheduled, mark_delivered):
         print(f"delivery via {channel.name}: {sent['delivered']} delivered, "
               f"{sent['failed']} failed, {sent['skipped']} waiting on backoff")
     else:
+        # Recorded as well: "the scheduler ran and could not deliver" and "the
+        # scheduler never ran" send the operator to different places.
+        _record_notification_run(
+            SOURCE_CRON if scheduled else SOURCE_MANUAL,
+            {'delivered': 0, 'failed': 0}, None, datetime.utcnow())
         print("no delivery channel configured (STREAKFIT_NOTIFY_CHANNEL unset) "
               "— nothing below has been sent to anybody")
 
@@ -15682,6 +16073,11 @@ def _load_report_for_action(public_id):
     # while the reporter is deleting could land after their deletion planned
     # and before it cut their link -- the hold would then not hold.
     _lock_moderation_subjects(report.reporter_user_id, report.reported_user_id)
+    # Then the team, before the report: the order a team's deletion takes. The
+    # audit row references the team, so locking the report first could deadlock
+    # with it (RACE-02, 2026-12-24). A team deleted meanwhile reads as NULL below.
+    if report.team_id is not None:
+        _lock_team(report.team_id)
     return db.session.execute(
         db.select(Report).where(Report.id == report.id).with_for_update()
         .execution_options(populate_existing=True)).scalar_one()
@@ -18300,6 +18696,7 @@ def coach():
         try:
             system += "\n\n" + _build_rickie_context(user)
         except Exception:
+            db.session.rollback()     # or every later query here fails too
             app.logger.warning('rickie context build failed', exc_info=True)
         # Coach Notes: injected as background only, never recited (instruction is
         # inside the block). Wrapped so a memory hiccup can't take the Coach down.
@@ -18309,6 +18706,7 @@ def coach():
                 system += "\n\n" + note_block
                 app.logger.info("event=coach_memory_inject user_id=%s", user_id)
         except Exception:
+            db.session.rollback()
             app.logger.warning('coach note load failed', exc_info=True)
 
     if ctx_type == 'insight' and insight_text and user_id is not None:
@@ -18439,6 +18837,8 @@ def coach():
             if not tool_results:
                 break
             messages.append({'role': 'user', 'content': tool_results})
+        else:
+            stopped_early = True      # out of rounds, still asking for the tool
 
         # Cut short mid tool round, the only text is a preamble ("Let me check
         # the weather!"): not an answer, and not something to save as one.

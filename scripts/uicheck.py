@@ -4053,6 +4053,10 @@ def check_moderation_operator_can_close_a_report(b: Browser, base: str, app) -> 
           "the reporting restriction says it acts on the reported person", rr)
     check("reported person" in labels.get("lift_reporting_restriction", ""),
           "and so does lifting it", labels.get("lift_reporting_restriction"))
+    check("person who filed it" in labels.get("restrict_reporter", "")
+          and "person who filed it" in labels.get("lift_reporter_restriction", ""),
+          "the pair for a false report says it acts on whoever filed it",
+          labels.get("restrict_reporter"))
 
     # 5. Choose a disposition and write a note.
     b.js("document.getElementById('mod-action-select').value = 'dismiss';"
@@ -4137,6 +4141,41 @@ def check_moderation_operator_can_close_a_report(b: Browser, base: str, app) -> 
           "every queue filter chip meets 4.5:1 contrast, the selected one included",
           "; ".join(f"{c['status']}{' (selected)' if c['active'] else ''} "
                     f"{c['ratio']}:1 on {c['bg']}" for c in weak))
+
+
+def check_nothing_is_left_for_the_next_person(b: Browser, base: str, app) -> None:
+    """Two people, one device, no page reload between them (audit 2026-12-22).
+    The first person's Memory Book was one tap on the page arrow away."""
+    print("\nThe next person on this device")
+    first, token = make_user(app, "shared-a", seed_days=[1, 2, 3])
+    _second, token_b = make_user(app, "shared-b")
+    b.goto(base + "/", wait=1.0)
+    b.js(f"localStorage.setItem('streakfit_token', {json.dumps(token)})")
+    b.goto(base + "/", wait=2.5)
+    b.js("openMemoryBook(); 1")
+    time.sleep(1.5)
+    check(bool(b.js("!!_mbData && document.getElementById('mb-page-content').innerText.length > 20")),
+          "the first person's Memory Book opens")
+    b.js("closeMemoryBook(); openCoach({type:'general'}); _appendCoachMsg('user', 'a private question');"
+         "_coachHistory.push({role:'user', content:'a private question'}); handleLogout(); 1")
+    b.js(f"localStorage.setItem('streakfit_token', {json.dumps(token_b)});"
+         # The network never answers for the next person's book.
+         "window.__f = window.fetch; window.fetch = (u, o) => String(u).endsWith('/api/memory-book')"
+         " ? new Promise(() => {}) : window.__f(u, o);"
+         "loadDashboard().then(() => showView('dashboard')); 1")
+    time.sleep(2.0)
+    b.js("openMemoryBook(); document.getElementById('mb-next').click();"
+         "document.getElementById('mb-prev').click(); 1")
+    time.sleep(0.4)
+    page = b.js("document.getElementById('mb-page-content').innerText") or ""
+    check("pages" in page.lower() and len(page) < 60,
+          "the next person's page arrows show nothing of the first person's", page[:120])
+    b.js("closeMemoryBook(); openCoach({type:'general'}); 1")
+    time.sleep(0.4)
+    text = b.js("document.body.textContent") or ""
+    check("a private question" not in text and b.js("_coachHistory.length") == 0,
+          "and the first person's chat with Rickie is gone")
+    b.js("window.fetch = window.__f; 1")
 
 
 def check_settings_menu_reaches_every_control(b: Browser, base: str, app) -> None:
@@ -4305,6 +4344,7 @@ def main() -> int:
         check_rickie_is_never_left_on_content(browser, base, flask_app)
         check_appeals_are_reachable(browser, base, flask_app)
         check_appeals_stay_hidden_for_everybody_else(browser, base, flask_app)
+        check_nothing_is_left_for_the_next_person(browser, base, flask_app)
         check_settings_menu_reaches_every_control(browser, base, flask_app)
         check_accessibility_basics(browser, base, flask_app)
         check_page_is_clean(browser, base, flask_app)

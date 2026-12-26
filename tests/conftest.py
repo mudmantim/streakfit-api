@@ -227,3 +227,32 @@ def _coach_safety_check_off_by_default(monkeypatch):
     Set through monkeypatch so it is undone after every test."""
     monkeypatch.setenv('STREAKFIT_COACH_SAFETY_CHECK', 'off')
     yield
+
+
+@pytest.fixture()
+def postgres_string_lengths():
+    """Refuse on SQLite what VARCHAR(n) refuses on PostgreSQL.
+
+    SQLite ignores the length, so a value too long for its column passed the
+    whole suite and was a 500 in production (2026-12-24, DB-01 and DB-02). A
+    test file that writes such columns opts in with
+    `pytestmark = pytest.mark.usefixtures('postgres_string_lengths')`. Covers
+    ORM inserts and updates of objects, not bulk `query.update()`."""
+    import sqlalchemy as sa
+
+    def check(mapper, _connection, target):
+        for attr in mapper.column_attrs:
+            col = attr.columns[0]
+            length = getattr(col.type, 'length', None)
+            value = sa.inspect(target).dict.get(attr.key)
+            if length and isinstance(col.type, sa.String) and isinstance(value, str) \
+                    and len(value.rstrip(' ')) > length:
+                raise sa.exc.DataError(
+                    f'{mapper.local_table.name}.{col.name} is VARCHAR({length}), got '
+                    f'{len(value)} characters: {value!r}', None, Exception('22001'))
+    events = ('before_insert', 'before_update')
+    for name in events:
+        sa.event.listen(sa.orm.Mapper, name, check)
+    yield
+    for name in events:
+        sa.event.remove(sa.orm.Mapper, name, check)

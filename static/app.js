@@ -368,7 +368,8 @@ async function loadTeams() {
         updateTeamPaneVisibility(0);
         return;
     }
-    if (!result || result.status !== 200) {
+    if (!result) return;                   // for the previous account
+    if (result.status !== 200) {
         renderTeamsSection({ error: true });
         return;
     }
@@ -1154,12 +1155,13 @@ async function _loadTeamInfo(teamId) {
 
     var result = await api('/api/teams/' + teamId);
 
-    // Panel may have been closed or reopened for a different team by now.
-    if (_teamPanelTeamId !== teamId) return;
+    // Panel may have been closed or reopened for a different team, or by the
+    // next account (null), by now.
+    if (!result || _teamPanelTeamId !== teamId) return;
 
     _teamPanelInfo.innerHTML = '';
 
-    if (!result || result.status !== 200) {
+    if (result.status !== 200) {
         var err = document.createElement('p');
         err.className = 'error';
         err.textContent = "Couldn't load team info.";
@@ -1446,7 +1448,8 @@ async function refreshModerationVisibility() {
     var row = document.getElementById('settings-row-moderation');
     if (!row) return;
     var res = await api('/api/moderation/decisions');
-    var has = res && res.status === 200 && Array.isArray(res.data) && res.data.length > 0;
+    if (!res) return;                      // for the previous account
+    var has = res.status === 200 && Array.isArray(res.data) && res.data.length > 0;
     row.hidden = !has;
 }
 
@@ -1487,7 +1490,16 @@ async function openModerationDecisions() {
         (appeals.data || []).forEach(function (a) { byDecision[a.decision_id] = a; });
     }
 
-    var rows = (decisions && decisions.status === 200) ? (decisions.data || []) : [];
+    if (!decisions || !appeals) return;    // signed out during either request
+    if (decisions.status !== 200) {
+        // Not "no decisions": there may be one, and it can be appealed.
+        var failed = document.createElement('p');
+        failed.className = 'moderation-empty';
+        failed.textContent = 'That did not load. Try again in a moment.';
+        host.appendChild(failed);
+        return;
+    }
+    var rows = decisions.data || [];
     if (!rows.length) {
         var none = document.createElement('p');
         none.className = 'moderation-empty';
@@ -1507,7 +1519,7 @@ async function openModerationDecisions() {
 
         var when = document.createElement('p');
         when.className = 'moderation-decision-when';
-        when.textContent = new Date(d.decided_at).toLocaleDateString();
+        when.textContent = _parseServerTime(d.decided_at).toLocaleDateString();
         card.appendChild(when);
 
         var existing = byDecision[d.decision_id];
@@ -1531,7 +1543,8 @@ var MODERATION_DECISION_LABELS = {
     'suspend_social': 'Posting to teams is paused',
     'remove_from_team': 'Removed from a team',
     'restrict_content': 'Something you posted was hidden',
-    'restrict_reporting': 'Reporting is paused on your account'
+    'restrict_reporting': 'Reporting is paused on your account',
+    'restrict_reporter': 'Reporting is paused on your account'
 };
 
 
@@ -1557,24 +1570,30 @@ function _buildAppealForm(decision, card) {
     send.type = 'button';
     send.className = 'moderation-appeal-btn';
     send.textContent = 'Appeal this';
+    var out = document.createElement('p');
+    out.className = 'moderation-decision-state';
+    out.setAttribute('role', 'status');
     send.addEventListener('click', async function () {
         send.disabled = true;
+        out.textContent = '';
         var res = await api('/api/appeals', 'POST', {
             decision_id: decision.decision_id,
             reason: input.value.trim() || null
         });
-        var out = document.createElement('p');
-        out.className = 'moderation-decision-state';
-        out.setAttribute('role', 'status');
         // Says nothing about who reported anything or what happens next.
         out.textContent = (res && res.status === 201)
             ? 'Appeal submitted. Someone will look at this.'
             : (res && res.status === 409)
                 ? 'You have already appealed this one.'
                 : 'That did not send. Try again in a moment.';
-        form.replaceWith(out);
+        if (res && (res.status === 201 || res.status === 409)) {
+            form.replaceWith(out);
+            return;
+        }
+        send.disabled = false;             // keep what they wrote
     });
     form.appendChild(send);
+    form.appendChild(out);
     return form;
 }
 
@@ -1702,6 +1721,8 @@ function _buildMemberModerationControls(data, member) {
                 });
             }
             blockBtn.textContent = nowBlocked ? 'Unblock' : 'Block';
+            blockBtn.setAttribute('aria-label',
+                (nowBlocked ? 'Unblock ' : 'Block ') + (member.name || 'this member'));
             // The thread changes as soon as a block lands, so reload it.
             if (data && data.id) _loadTeamMessages(data.id);
         }
@@ -1959,6 +1980,9 @@ function _buildLeaveTeamRow(data) {
     leaveBtn.textContent = 'Leave Team';
     function reset() {
         pending = false;
+        // The next attempt asks from the start. Keeping "Nobody" chosen meant
+        // the retry said "hand over" while sending no_owner.
+        if (picker) picker.select.value = '';
         leaveBtn.disabled = false;
         leaveBtn.textContent = 'Leave Team';
         leaveBtn.classList.remove('is-confirming');
@@ -2229,13 +2253,14 @@ async function _loadTeamMessages(teamId) {
 
     var result = await api('/api/teams/' + teamId + '/messages');
 
-    // The panel may have been closed (or reopened for a different team)
-    // before this resolved -- don't paint stale messages into it.
-    if (_teamPanelTeamId !== teamId) return;
+    // The panel may have been closed (or reopened for a different team, or by
+    // the next account: null) before this resolved -- don't paint stale
+    // messages into it.
+    if (!result || _teamPanelTeamId !== teamId) return;
 
     _teamPanelThread.innerHTML = '';
 
-    if (!result || result.status !== 200) {
+    if (result.status !== 200) {
         var errWrap = document.createElement('div');
         errWrap.className = 'teams-error-state';
         var errMsg = document.createElement('p');
@@ -2441,11 +2466,25 @@ async function openChallengePicker(teamId) {
 }
 
 async function _sendChallenge(teamId, presetKey, targetUserId, overlay) {
+    if (overlay._sending) return;          // a tap on another one while this sends
+    overlay._sending = true;
+    var old = overlay.querySelector('.tchallenge-send-error');
+    if (old) old.remove();
     var body = { preset_key: presetKey };
     if (targetUserId) body.target_user_id = targetUserId;
     var result = await api('/api/teams/' + teamId + '/challenges', 'POST', body);
+    overlay._sending = false;
+    if (!result || result.status !== 201) {
+        if (!result) { overlay.remove(); return; }
+        [].forEach.call(overlay.querySelectorAll('.tchallenge-preset'), function (b) { b.disabled = false; });
+        var problem = document.createElement('p');
+        problem.className = 'team-msg-send-error tchallenge-send-error';
+        problem.setAttribute('role', 'alert');
+        problem.textContent = (result.data && result.data.message) || 'That did not send. Try again in a moment.';
+        (overlay.querySelector('.tchallenge-picker') || overlay).appendChild(problem);
+        return;
+    }
     overlay.remove();
-    if (!result || result.status !== 201) return;
     var empty = _teamPanelThread && _teamPanelThread.querySelector('.team-panel-empty');
     if (empty) empty.remove();
     if (_teamPanelTeamId === teamId) _appendTeamMsg(result.data);
@@ -2749,6 +2788,9 @@ async function _sendTeamMessage(body) {
     if (pending) pending.classList.add('is-sending');
 
     var result = await api('/api/teams/' + teamId + '/messages', 'POST', { body: body });
+    // The account changed meanwhile, so the box and button may be the next
+    // person's by now, in the same team.
+    if (!result) return;
 
     _teamPanelSendBtn.disabled = false;
 
@@ -2756,10 +2798,11 @@ async function _sendTeamMessage(body) {
 
     if (pending) pending.remove();
 
-    if (!result || result.status !== 201) {
+    if (result.status !== 201) {
         var errEl = document.createElement('p');
         errEl.className = 'team-msg-send-error';
         errEl.textContent = "Couldn't send — try again.";
+        if (!_teamPanelInput.value) _teamPanelInput.value = body;
         _teamPanelThread.appendChild(errEl);
         _teamPanelThread.scrollTop = _teamPanelThread.scrollHeight;
         return;
@@ -2780,7 +2823,8 @@ async function handleExportData() {
 
     var result = await api('/api/me/data');
     if (btn) { btn.disabled = false; btn.textContent = 'Download my data'; }
-    if (!result || result.status !== 200) {
+    if (!result) return;                   // for the previous account
+    if (result.status !== 200) {
         if (btn) btn.textContent = "Couldn't get it";
         return;
     }
@@ -2870,10 +2914,12 @@ function openDeleteAccount() {
         err.textContent = '';
         if (!pw.value) { err.textContent = 'Enter your password to confirm.'; return; }
         go.disabled = true;
+        cancel.disabled = true;            // too late to keep it: do not say otherwise
         go.textContent = 'Deleting…';
 
         var result = await api('/api/me', 'DELETE', { password: pw.value });
         go.disabled = false;
+        cancel.disabled = false;
         go.textContent = 'Delete everything';
 
         if (result && result.status === 200) {
@@ -3388,6 +3434,7 @@ function _buildPhotoComposer(teamId, objectUrl, solo) {
             }
 
             chip.addEventListener('click', function () {
+                if (f.key !== _pendingFilterKey) _pendingFilterKey = null;
                 if (f.unlocked) {
                     _composerFilterKey = f.key;
                     note.textContent = f.blurb;
@@ -3470,6 +3517,7 @@ function _closePhotoComposer() {
         _composerOverlay = null;
     }
     _composerImage = null;
+    _pendingFilterKey = null;      // the next tap on a priced filter asks again
     document.body.style.overflow = _teamPanelOverlay && _teamPanelOverlay.classList.contains('open')
         ? 'hidden' : '';
 }
@@ -3499,12 +3547,18 @@ function _savePhotoLocally(canvas, sendBtn, objectUrl) {
 
 
 async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
+    var epoch = _accountEpoch;             // this does not go through api()
+    var overlay = _composerOverlay;
+    function closeMine() { if (_composerOverlay === overlay) _closePhotoComposer(); }
     sendBtn.disabled = true;
     sendBtn.textContent = 'Sending…';
 
     var blob = await new Promise(function (resolve) {
         canvas.toBlob(resolve, 'image/jpeg', PHOTO_JPEG_QUALITY);
     });
+    // Signed out meanwhile: the reset closed this composer. Sending now would
+    // use the next person's token, and showing the answer, their panel.
+    if (epoch !== _accountEpoch) return;
     if (!blob) {
         sendBtn.disabled = false;
         sendBtn.textContent = 'Send to team';
@@ -3536,6 +3590,7 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
 
     if (!resp.ok) {
         var problem = await resp.json().catch(function () { return {}; });
+        if (epoch !== _accountEpoch) return;
         sendBtn.disabled = false;
         sendBtn.textContent = 'Send to team';
         var msg = problem.message
@@ -3543,12 +3598,13 @@ async function _sendPhoto(teamId, canvas, caption, sendBtn, objectUrl) {
             || (resp.status === 429 ? "That's a lot of photos at once — try again in a minute." : null)
             || "Couldn't send that photo — try again.";
         alertlessPhotoError(msg);
-        _closePhotoComposer();
+        closeMine();
         return;
     }
 
     var message = await resp.json();
-    _closePhotoComposer();
+    if (epoch !== _accountEpoch) return;
+    closeMine();
 
     var empty = _teamPanelThread && _teamPanelThread.querySelector('.team-panel-empty');
     if (empty) empty.remove();
@@ -4591,8 +4647,12 @@ async function openMemoryBook() {
     document.body.style.overflow = 'hidden';
     _applyRickieExpression();
 
+    // Nothing to page through until this account's own book has arrived.
+    _mbData = null;
+    _mbPageIndex = 0;
     var result = await api('/api/memory-book');
-    if (!result || result.status !== 200) {
+    if (!result) return;      // signed out meanwhile: the reset closed the book
+    if (result.status !== 200) {
         document.getElementById('mb-page-content').innerHTML = _rickieOff()
             ? '<p class="mb-empty">Couldn\'t open the pages — try again in a moment.</p>'
             : '<p class="mb-empty">🦝 Rickie couldn\'t quite find the pages — try again in a moment.</p>';
@@ -4619,7 +4679,13 @@ function fireEvent(name) {
 
 // ── API wrapper ───────────────────────────────────────────────────────────────
 
+// Goes up each time the signed-in account changes on this page. A reply to a
+// request made for the previous account is dropped, never shown to, or acted
+// on for, the next one.
+var _accountEpoch = 0;
+
 async function api(path, method, body) {
+    var epoch = _accountEpoch;
     method = method || 'GET';
     var token = localStorage.getItem('streakfit_token');
     // R-2: an account screen whose token is gone (dropped in another tab) on
@@ -4635,8 +4701,10 @@ async function api(path, method, body) {
     try {
         res = await fetch(path, opts);
     } catch (err) {
+        if (epoch !== _accountEpoch) return null;
         return { status: 0, data: { error: 'Network error. Check your connection.' } };
     }
+    if (epoch !== _accountEpoch) return null;
 
     // Authenticated request received 401 — token has expired
     //
@@ -4669,6 +4737,8 @@ async function api(path, method, body) {
                 : 'That did not go through. Try again in a moment.'
         };
     }
+    // Again: the body can arrive long after the headers did.
+    if (epoch !== _accountEpoch) return null;
     if (data && data.refresh_required) _showRefreshPrompt(data.message);
     // The age policy (server-enforced; this only explains a refusal).
     if (res.status === 403 && data && token) {
@@ -5063,16 +5133,9 @@ async function handleRegister(event) {
 // asserts the list is complete rather than that these particular names are
 // cleared, so a new global with no reset fails it.
 function _resetAccountState() {
+    _accountEpoch++;
     currentUser = null;
     blockedUserIds = [];
-
-    // The conversation belongs to the expired or signed-out account.
-    _coachHistory = [];
-    _coachOpenerShown = false;
-    if (_coachThread) _coachThread.textContent = '';
-    if (_coachInput) _coachInput.value = '';
-    if (_coachPanel) _coachPanel.hidden = true;
-
     document.body.classList.remove('rickie-off');
 
     isGuest = false;
@@ -5093,6 +5156,9 @@ function _resetAccountState() {
     _lastRickieLineByPool = {};
 
     // Team panel: roster, creator powers, and the painted thread.
+    // Closed and emptied: after an expiry it stayed open over Log In.
+    closeTeamPanel();
+    if (_teamPanelOverlay) _teamPanelOverlay.innerHTML = '';
     _teamPanelIsCreator = false;
     _teamPanelChatPane = null;
     _teamPanelMembers = [];
@@ -5100,11 +5166,50 @@ function _resetAccountState() {
 
     // Photo composer: which filters are unlocked is bought with acorns, so it
     // is as account-specific as the acorns are.
+    _closePhotoComposer();
     _photoFilters = [];
     _composerImage = null;
     _composerOverlay = null;
     _overlayImageCache = {};
     _pendingFilterKey = null;
+
+    // Memory Book: the last person's history was one tap on › away for the
+    // next person to sign in (audit 2026-12-22).
+    closeMemoryBook();
+    _mbData = null;
+    _mbPageIndex = 0;
+    if (_mbOverlay) document.getElementById('mb-page-content').innerHTML = '';
+
+    // The conversation with Rickie, on the page and in the history sent with
+    // the next question.
+    if (_coachPanel) _coachPanel.remove();
+    _coachPanel = null;
+    _coachThread = null;
+    _coachInput = null;
+    _coachSendBtn = null;
+    _coachHistory = [];
+    _coachSession = null;
+    _coachLateAskedAt = 0;
+    _coachOpenerShown = false;
+
+    // Decisions and appeals about the last account.
+    var modPanel = document.getElementById('moderation-panel');
+    if (modPanel) { modPanel.hidden = true; modPanel.innerHTML = ''; }
+    var modBtn = document.getElementById('btn-moderation-decisions');
+    if (modBtn) modBtn.setAttribute('aria-expanded', 'false');
+    var modRow = document.getElementById('settings-row-moderation');
+    if (modRow) modRow.hidden = true;
+
+    // The name field and what was said about it. A refused name can carry the
+    // 988 line, which is nobody else's to see.
+    var nameInput = document.getElementById('display-name-input');
+    if (nameInput) nameInput.value = '';
+    var nameHelp = document.getElementById('display-name-help');
+    if (nameHelp) { nameHelp.textContent = ''; nameHelp.classList.remove('settings-help-error'); }
+    var nameSaved = document.getElementById('display-name-saved');
+    if (nameSaved) { nameSaved.textContent = ''; nameSaved.classList.remove('is-visible', 'is-error'); }
+    var nameBtn = document.getElementById('display-name-save');
+    if (nameBtn) { nameBtn.disabled = false; nameBtn.textContent = 'Save'; }
 
     // Pending UI timers, so nothing from the old session fires into the new.
     if (_displayNameSavedTimer) { clearTimeout(_displayNameSavedTimer); _displayNameSavedTimer = null; }
@@ -5250,11 +5355,8 @@ async function handleDisplayNameChange(value) {
     var btn = document.getElementById('display-name-save');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     var result = await api('/api/me', 'PATCH', { display_name: value });
+    if (!result) return;                   // for the previous account
     if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
-    if (!result) {
-        _showDisplayNameSaved("That didn't reach StreakFit — check your connection.", true);
-        return;
-    }
     if (result.status !== 200) {
         // Say what was wrong and put the box back to the stored value, rather
         // than leaving a rejected string sitting there looking saved.
@@ -8100,13 +8202,14 @@ async function loadChallenges() {
     list.appendChild(loading);
 
     var result = await api('/api/challenges');
+    if (!result) return;                   // for the previous account
 
     list.innerHTML = ''; // safe: content added via createElement below
 
     // A failed fetch used to leave this section silently blank -- visually
     // identical to "you have no side quests", so a server error read as an
     // empty state and the user had nothing to retry.
-    if (!result || result.status !== 200) {
+    if (result.status !== 200) {
         var err = document.createElement('div');
         err.className = 'empty-state';
 
@@ -8571,7 +8674,9 @@ function openLockedAccount(message) {
     [[AGE_COPY.useKids, useKids, 'btn-primary age-use-kids'],
      [AGE_COPY.download, handleExportData, 'btn-secondary'],
      [AGE_COPY.deleteAcct, openDeleteAccount, 'danger-confirm'],
-     [AGE_COPY.logout, function () { parts.overlay.remove(); handleLogout(); }, 'btn-secondary']
+     // Flagged like "Use Kids mode": logging out must not lead back to a
+     // sign-up form that takes a different birthday.
+     [AGE_COPY.logout, function () { parts.overlay.remove(); _flagDeviceUnder13(); handleLogout(); }, 'btn-secondary']
     ].forEach(function (spec) {
         var b = document.createElement('button');
         b.type = 'button';
@@ -9436,7 +9541,13 @@ function _submitCoachMessage() {
     _sendCoachMessage(msg, { type: 'general' });
 }
 
+// Shown when the failure did not come from our server, so carries no line of
+// its own: no connection, or a 502 from the host while the app restarts.
+var COACH_CRISIS_FALLBACK = 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) any time, or your local emergency number if you\u2019re in danger, and tell a trusted adult.';
+
 async function _sendCoachMessage(message, context) {
+    if (_coachInput.disabled) return;      // one question at a time
+    var thread = _coachThread;
     _coachInput.disabled   = true;
     _coachSendBtn.disabled = true;
 
@@ -9451,28 +9562,31 @@ async function _sendCoachMessage(message, context) {
     var historyToSend = _coachHistory.slice(-8);
     var result = await api('/api/coach', 'POST', { message: message, context: context, history: historyToSend });
 
-    // Account reset may already have cleared the thread.
+    if (!result) {
+        // The login ended while Rickie was being asked, and api() put Log In on
+        // the page. Only generic guidance belongs on that screen, and nothing
+        // once another account has signed in.
+        if (!localStorage.getItem('streakfit_token')) {
+            var loginError = document.getElementById('login-error');
+            var said = loginError.textContent;      // "Session expired...", or nothing after Log out
+            showTab('login');
+            setError('login-error', (said ? said + ' ' : '') + COACH_CRISIS_FALLBACK);
+            loginError.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+    }
+    if (_coachThread !== thread) return;   // signed out while the answer was read
     loadingEl.remove();
     _coachInput.disabled   = false;
     _coachSendBtn.disabled = false;
 
-    var fallbackLine = 'If you\u2019re thinking about hurting yourself, call or text 988 (Suicide & Crisis Lifeline, US) or your local emergency number, and tell a trusted adult.';
-    if (!result) {
-        // api() switched to auth. Only generic guidance belongs on that screen.
-        showTab('login');
-        setError('login-error', 'Session expired. Please log in again. ' + fallbackLine);
-        document.getElementById('login-error').scrollIntoView({ block: 'nearest' });
-        return;
-    }
-
-    // Every refusal carries the 988 line (crisis_line): a refused message may
-    // be a crisis the keyword pre-check missed. Shown under the refusal text.
-    var crisisLine = (result.status !== 200 && result.data && typeof result.data.crisis_line === 'string')
-        ? result.data.crisis_line : '';
+    // Every refusal shows the 988 line: a refused message may be a crisis the
+    // keyword pre-check missed. The server's own wording when it sent one.
+    var crisisLine = (result.data && typeof result.data.crisis_line === 'string'
+        && result.data.crisis_line) || COACH_CRISIS_FALLBACK;
     if (result.status === 0 || (result.status === 200 &&
             (!result.data || typeof result.data.reply !== 'string' || !result.data.reply.trim()))) {
         _appendCoachMsg('coach', '🦝 Rickie stepped away from his burrow for a bit — try again in a little while.');
-        crisisLine = fallbackLine;
     } else if (result.status === 409 && result.data && result.data.error === 'rickie_off') {
         // Turned off on another device while this panel was open.
         _appendCoachMsg('coach', 'Rickie is turned off for this account. You can turn him back on in Settings.');

@@ -100,8 +100,8 @@ about it is pending or under legal hold. Its passes are recorded as
    reads a NULL owner (there are none yet) as "not the owner".
 4. Check: `/api/build-identity` shows `a1c4e0f2b7d9` and `atHead: true`;
    `verify_all` (**suite 19**, from this build) passes, including
-   `security.handover_to_unconfirmed_age_refused`,
-   `security.leave_handing_to_unconfirmed_age_refused` and
+   `security.handover_to_confirmed_adult_works`,
+   `security.handover_back_works` and
    `security.smoke_team_left_owned`; the sweeper records `ownerless_reap`
    runs and `retention.ownerless_teams` is PASS.
    **This step leaves no team ownerless, so it does not close the rollback**

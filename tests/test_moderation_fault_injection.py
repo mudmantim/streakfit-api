@@ -231,7 +231,7 @@ def test_without_the_content_resolver_reporting_becomes_a_fetch_primitive(
     assert db.session.query(Report).count() == 0
 
     # Guard replaced by the unauthorized lookup the old code did.
-    def resolve_without_authorizing(_user_id, subject_type, subject_ref):
+    def resolve_without_authorizing(_user_id, subject_type, subject_ref, **_blocks):
         row = db.session.execute(
             appmod.db.select(appmod.TeamMessage).where(
                 appmod.TeamMessage.public_id == subject_ref)).scalar_one_or_none()

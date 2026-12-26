@@ -980,18 +980,19 @@
   // request was accepted, not that the status changed.
 
   var MOD_ACTIONS = [
-    ['dismiss', 'Dismiss — no action needed'],
+    ['dismiss', 'Dismiss — no action needed (shows anything it hid)'],
     ['escalate', 'Escalate'],
     ['restrict_content', 'Restrict this content'],
     ['unrestrict_content', 'Un-restrict this content'],
     ['suspend_social', 'Suspend social features'],
     ['lift_suspension', 'Lift suspension'],
-    // Both act on the person this report is ABOUT (report.reported_user_id),
-    // never on whoever filed it: to act on an abusive reporter, a report
-    // naming them is filed first. The labels say so, because "this reporter"
-    // read as the filer.
+    // The first pair acts on the person this report is ABOUT, the second on
+    // whoever FILED it. The labels spell out which: "this reporter" was read
+    // both ways.
     ['restrict_reporting', 'Stop the reported person from filing reports'],
     ['lift_reporting_restriction', 'Let the reported person file reports again'],
+    ['restrict_reporter', 'False report: stop the person who filed it from filing more'],
+    ['lift_reporter_restriction', 'Let the person who filed it file reports again'],
     ['remove_from_team', 'Remove from team']
   ];
 
