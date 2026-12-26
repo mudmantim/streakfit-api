@@ -82,14 +82,15 @@ def test_cr06_a_crisis_name_never_reaches_the_main_model(client, monkeypatch, na
     assert 'do not know their name' in sent
 
 
-@pytest.mark.parametrize('name', CRISIS_NAMES + ["i want to die 2025"])
-def test_cr06_saving_a_crisis_name_answers_with_the_988_line(client, name):
+def test_cr06_another_rules_refusal_of_a_crisis_name_carries_the_988_line(client):
+    """Saving a crisis name is covered by test_prep_crisis_name_2026_12_26.py."""
     tok = register_and_login(client, 'cr06_save')
     assert client.patch('/api/me', json={'display_name': 'Sam'}, headers=auth_headers(tok)).status_code == 200
-    r = client.patch('/api/me', json={'display_name': name}, headers=auth_headers(tok))
-    assert r.status_code == 400
-    assert appmod.COACH_CRISIS_LINE in r.get_json()['error']
-    assert client.get('/api/me', headers=auth_headers(tok)).get_json()['display_name'] == 'Sam'
+    for name in ('i want to die 2025', 'i want to die@home', 'I want to die and nobody would care at all, nobody'):
+        r = client.patch('/api/me', json={'display_name': name}, headers=auth_headers(tok))
+        assert r.status_code == 400
+        assert appmod.COACH_CRISIS_LINE in r.get_json()['error']
+        assert client.get('/api/me', headers=auth_headers(tok)).get_json()['display_name'] == 'Sam'
 
 
 def test_cr06_the_settings_page_shows_that_answer_and_keeps_it_there():

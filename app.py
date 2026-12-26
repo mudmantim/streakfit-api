@@ -6376,6 +6376,9 @@ def update_me():
         "username": user.username,
         "display_name": user.display_name,
         "rickie_calls_you": _safe_display_name(user),
+        # The name was saved and says they may be hurt: the page shows this.
+        "crisis_line": (COACH_CRISIS_LINE if 'display_name' in data
+                        and _coach_is_crisis(user.display_name) else None),
         "acorns_total": user.acorns_total,
         "acorns_spent": user.acorns_spent or 0,
         "acorns_available": _acorns_available(user),
@@ -10867,7 +10870,7 @@ def _peer_names_for_ids(user_ids):
     # given a neutral label (review C-1): callers treat a missing key as "no
     # such person here", so the roster skips them and a challenge card does
     # not name them. Read from the rows already loaded, so no extra query.
-    return {u.id: (u.display_name or "").strip() or None for u in rows
+    return {u.id: _name_for_others(u.display_name) for u in rows
             if not _is_hidden_member(u)}
 
 
@@ -10908,7 +10911,7 @@ def _team_peer_labels(team_id):
     # A locked member gets no label at all, and so no ordinal (review C-1):
     # history and chat then read "A member" / "Someone", as for a person
     # who has gone.
-    named = [(uid, (display or "").strip() or None) for uid, display, _, band in rows
+    named = [(uid, _name_for_others(display)) for uid, display, _, band in rows
              if not _hidden_band_value(band)]
     named.sort(key=lambda r: (r[0] != creator_id, r[0]))
     return {uid: (name or f"Member {i}")
@@ -13875,20 +13878,34 @@ def _validate_display_name(value):
     if not isinstance(value, str):
         return False, "That name needs to be text."
     cleaned = " ".join(value.split())
+    # A name that says the person may be hurt is saved like any other, and the
+    # answer carries the 988 line (update_me). Only they ever see it: see
+    # _name_for_others. If another rule refuses it, the refusal carries the
+    # line too, because the page shows a refusal word for word.
+    help_line = " " + COACH_CRISIS_LINE if _coach_is_crisis(cleaned) else ""
     if len(cleaned) > _DISPLAY_NAME_MAX:
         return False, (f"That name is a bit long — {_DISPLAY_NAME_MAX} characters "
-                       f"or fewer, please.")
-    # Teammates and Rickie would see it, and nobody who can help would. The
-    # page shows this answer word for word.
-    if _coach_is_crisis(cleaned):
-        return False, "We can't use that as your name. " + COACH_CRISIS_LINE
+                       f"or fewer, please.") + help_line
     if "@" in cleaned:
         return False, ("An email address isn't a good fit here — this is what "
-                       "Rickie calls you out loud.")
+                       "Rickie calls you out loud.") + help_line
     if _UNSAFE_NAME.search(cleaned):
         return False, ("Try something without a web address or a long string of "
-                       "numbers in it.")
+                       "numbers in it.") + help_line
     return True, cleaned
+
+
+def _name_for_others(display_name):
+    """The chosen name as OTHER people may see it, or None for a neutral label.
+
+    A name that reads as a crisis message is shown to nobody else. Teammates
+    may be children, who can do nothing about it and would be frightened by it,
+    and the person did not choose to tell them. Every place that shows one
+    person's name to another goes through here: _peer_names_for_ids and
+    _team_peer_labels.
+    """
+    name = (display_name or "").strip()
+    return None if not name or _coach_is_crisis(name) else name
 
 
 def _safe_display_name(user):
@@ -13921,8 +13938,8 @@ def _safe_display_name(user):
     # themselves, and only when it looks like a name.
     if not chosen or len(chosen) > 40 or _UNSAFE_NAME.search(chosen):
         return None
-    # A name saved before _validate_display_name refused these. The safety
-    # check reads the message, never the name, so it stays out of the prompt.
+    # The safety check reads the message, never the name, so a name that is a
+    # crisis message stays out of the prompt.
     if _coach_is_crisis(chosen):
         return None
     return chosen
