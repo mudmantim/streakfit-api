@@ -11710,6 +11710,13 @@ def upload_team_photo(team_id):
                db.or_(TeamPhoto.expires_at.is_(None),
                       TeamPhoto.expires_at > datetime.utcnow()))
     ).scalar() or 0
+    # Sealed copies of their reported photos are still their storage.
+    person_bytes += db.session.execute(
+        db.select(db.func.coalesce(db.func.sum(PhotoEvidence.byte_size), 0))
+        .join(TeamPhoto, TeamPhoto.public_id == PhotoEvidence.photo_public_id)
+        .where(TeamPhoto.sender_user_id == user_id, TeamPhoto.deleted_at.isnot(None),
+               PhotoEvidence.ciphertext.isnot(None))
+    ).scalar() or 0
     if person_bytes + len(clean) > PHOTO_PERSON_QUOTA_BYTES:
         return jsonify({
             "error": "person_photo_quota_reached",
@@ -12072,8 +12079,35 @@ def _capture_photo_evidence(report, photo_public_id):
         row.content_type = photo.content_type or 'image/jpeg'
         row.byte_size = len(photo.image_data)
         row.key_id = key_id
+        # One sealed copy per photo, the newest: reporting the same photo again
+        # and again must not fill the database (outside test, 2026-12-27). The
+        # earlier reports are shown this copy (_photo_evidence_for). A copy
+        # under legal hold is never touched.
+        for older in db.session.execute(
+                db.select(PhotoEvidence).join(Report, Report.id == PhotoEvidence.report_id)
+                .where(PhotoEvidence.photo_public_id == photo_public_id,
+                       PhotoEvidence.ciphertext.isnot(None),
+                       Report.legal_hold.isnot(True))).scalars().all():
+            older.ciphertext = None
+            older.byte_size = 0
+            older.unavailable_reason = 'kept_with_newer_report'
     db.session.add(row)
     return row
+
+
+def _photo_evidence_for(report):
+    """This report's evidence row, or, when its own copy was never made or
+    was replaced, the copy of the same photo another report still keeps."""
+    row = db.session.execute(
+        db.select(PhotoEvidence).where(PhotoEvidence.report_id == report.id)
+    ).scalars().first()
+    if row is None or row.ciphertext is not None or row.purged_at is not None:
+        return row
+    return db.session.execute(
+        db.select(PhotoEvidence)
+        .where(PhotoEvidence.photo_public_id == row.photo_public_id,
+               PhotoEvidence.ciphertext.isnot(None))
+        .order_by(PhotoEvidence.id.desc())).scalars().first() or row
 
 
 def _blocked_ids_for(user_id):
@@ -13025,9 +13059,7 @@ def admin_photo_evidence(public_id):
     ).scalar_one_or_none()
     if report is None:
         abort(404)
-    row = db.session.execute(
-        db.select(PhotoEvidence).where(PhotoEvidence.report_id == report.id)
-    ).scalars().first()
+    row = _photo_evidence_for(report)
 
     def audit(outcome):
         db.session.add(EvidenceAccess(report_id=report.id, evidence_kind='photo',
@@ -13992,12 +14024,19 @@ _KEPT_INVISIBLE = re.compile(
     "(?<=[%s])\u200c(?=[%s])|(?<=[%s])\u200d(?=[%s\\s]|$)" % ((_COMPLEX,) * 4)
     + "|\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f"
     + "|(?<=[\u3400-\u9fff\U00020000-\U0003ffff])[\U000e0100-\U000e01ef]"
-    + "|(?<=[\u1820-\u18aa])[\u180b-\u180d]"
+    + "|(?<=[\u1820-\u18aa])[\u180b-\u180d\u180f]"
     + "|[0-9#*]\ufe0f?\u20e3")
 
 
+def _kind(ch):
+    """The character's category. An emoji newer than this Python's tables
+    counts as the symbol it is, not as an unassigned code point."""
+    kind = unicodedata.category(ch)
+    return "So" if kind == "Cn" and "\U0001f000" <= ch <= "\U0001faff" else kind
+
+
 def _is_symbol(ch):
-    return unicodedata.category(ch) in ("So", "Sk")
+    return _kind(ch) in ("So", "Sk")
 
 
 def _visible_name(text):
@@ -14019,11 +14058,14 @@ def _visible_name(text):
             if out and _is_symbol(out[-1]):
                 out.append(ch)
         elif not (ch in _BLANK_LETTERS or "\ufe00" <= ch <= "\ufe0d"
-                  or "\u180b" <= ch <= "\u180d" or "\U000e0100" <= ch <= "\U000e01ef"
-                  or unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cs")):
+                  or "\u180b" <= ch <= "\u180d" or ch == "\u180f"
+                  or "\U000e0100" <= ch <= "\U000e01ef"
+                  or _kind(ch) in ("Cf", "Cc", "Co", "Cs", "Cn")
+                  # An accent with nothing under it.
+                  or (_kind(ch) in ("Mn", "Me") and (not out or out[-1].isspace()))):
             out.append(ch)
     name = " ".join("".join(out).split())
-    return name if any(unicodedata.category(ch)[0] not in "MCZ" for ch in name) else ""
+    return name if any(_kind(ch)[0] not in "MCZ" for ch in name) else ""
 
 
 # Letters of other alphabets that are drawn like Latin ones, for COMPARING
@@ -14034,8 +14076,9 @@ _LOOKALIKE_LETTERS = str.maketrans(dict(zip(
     "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"  # Cyrillic capitals
     "\u03b1\u03bf\u03c1\u03bd\u03b9\u03ba\u03c5\u03c7"                                # Greek small
     "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u043a\u043c\u0442\u0475"  # Cyrillic small
-    "\u0138\u0251\u1d04\u1d07\u1d0b\u1d0d\u0274\u1d0f\u0280\ua731\u1d1b\u026a\u0585",                  # small capitals
-    "ABEZHIKMNOPTYX" "ABEKMHOPCTYXIJS" "aopvikux" "aeopcyxijsdhkmtv" "kacekmnorstio")))
+    "\u0138\u0251\u1d04\u1d07\u1d0b\u1d0d\u0274\u1d0f\u0280\ua731\u1d1b\u026a\u0585"                   # small capitals
+    "\u04cf\u04c0",                                                # palochka
+    "ABEZHIKMNOPTYX" "ABEKMHOPCTYXIJS" "aopvikux" "aeopcyxijsdhkmtv" "kacekmnorstio" "lI")))
 
 
 def _name_letters(name):
@@ -14043,17 +14086,20 @@ def _name_letters(name):
     characters. Accents and vowel signs stay: J\u00f3 is not Jo, and in Hindi or
     Japanese a mark makes a different name."""
     out = []
-    for ch in unicodedata.normalize("NFKC", _visible_name(name or "")):
+    text = unicodedata.normalize("NFKC", _visible_name(name or ""))
+    # A keycap emoji is one sign, not the digit or star printed on it.
+    text = re.sub("([0-9#*])\ufe0f?\u20e3", lambda m: chr(0x2460 + ord(m.group(1))), text)
+    for ch in text:
         # Kept by _visible_name only inside a flag: Scotland's is not Wales's.
         if "\U000e0020" <= ch <= "\U000e007f":
             out.append(ch)
             continue
-        kind = unicodedata.category(ch)
+        kind = _kind(ch)
         if kind[0] in "PZC" or "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
             continue
         # A mark left over on a Latin, Greek or Cyrillic letter is decoration:
         # every accented letter a language uses has been composed above.
-        if kind in ("Mn", "Me") and out and out[-1] < "\u0530":
+        if kind in ("Mn", "Me") and out and out[-1].translate(_LOOKALIKE_LETTERS) < "\u0530":
             continue
         out.append(ch)
     return "".join(out)
@@ -14074,7 +14120,7 @@ def _name_keys(name):
 
 # What a reserved word is reduced to. Much rougher than _name_keys, which is
 # fine for a handful of words that are nobody's name.
-_ROUGH = str.maketrans("0134578l", "oieastbi")
+_ROUGH = str.maketrans("0134578l\u0131", "oieastbii")
 
 
 def _plain_letters(text):
@@ -14096,32 +14142,55 @@ _ONE_WORD_POSE = re.compile("(?:{t}|ai)*(?:{r}|{s})(?:{t}|ai)*".format(
     r=_RICKIE, s="|".join(sorted(_STAFF_WORDS)), t="|".join(sorted(_TITLE_WORDS))))
 
 
+# The same without "AI", for words run together: "Rickie A. L." is a person.
+_SPELLED_OUT_POSE = re.compile(_ONE_WORD_POSE.pattern.replace("|ai)*", ")*"))
+_LIKE_A_NUMBER = re.compile(r"[0-9]|[il|!o0-9]+$", re.IGNORECASE)
+
+
+def _says_member_number(plain):
+    """Does it say "Member 2" anywhere, or something drawn like it?"""
+    signs = [ch for ch in plain if ch.isalnum() or ch in "|!"]
+    folded = "".join((_rough(ch) or "\0")[0] for ch in signs)
+    after = "".join(signs).translate(_LOOKALIKE_LETTERS)
+    return any(_LIKE_A_NUMBER.match(after[m.end():]) for m in re.finditer("member", folded))
+
+
 def _is_reserved_name(name):
     """Would this name pass for Rickie, the StreakFit team, or the "Member 2"
     the app calls somebody without a name? "Rickie" is also a real person's
     name, so only the bare name and Rickie with a title are his: "Rickie L"
     is a person."""
     plain = unicodedata.normalize("NFKC", _visible_name(name or ""))
-    letters = _plain_letters(plain)
-    rough = _rough(plain)
-    if _rough("streakfit") in rough:
+    if _rough("streakfit") in _rough(plain) or _says_member_number(plain):
         return True
-    at = rough.find("member")
-    if at >= 0 and len(rough) == len(letters):
-        rest = letters[at + len("member"):]
-        if rest[:1].isdigit() or rest in ("l", "I", "|", "i"):
-            return True
     # Spelled out ("R.i.c.k.i.e") or numbered ("Rickie 2").
-    whole = _rough(letters.rstrip("0123456789"))
-    if whole == _RICKIE or whole in _STAFF_WORDS:
+    whole = _rough(_plain_letters(plain).rstrip("0123456789"))
+    if _SPELLED_OUT_POSE.fullmatch(whole):
         return True
-    words = [w for w in re.split(r"[\W_]+", plain) if w and not w.isdigit()]
-    if len(words) == 1:
-        return bool(_ONE_WORD_POSE.fullmatch(whole))
-    roughs = [_rough(w) for w in words]
-    return (any(r == _RICKIE or r in _STAFF_WORDS for r in roughs)
-            and all(r == _RICKIE or r in _TITLE_WORDS or w.casefold() == "ai"
-                    for w, r in zip(words, roughs)))
+    # Word by word, once with "Rick-ie" as one word and once as two.
+    for words in (plain.split(), re.split(r"[\W_]+", plain)):
+        words = [w for w in (_plain_letters(w).rstrip("0123456789") for w in words) if w]
+        posing = [bool(_ONE_WORD_POSE.fullmatch(_rough(w))) for w in words]
+        if any(posing) and all(
+                pose or _rough(w) in _TITLE_WORDS or w.casefold() == "ai"
+                for w, pose in zip(words, posing)):
+            return True
+    return False
+
+
+# Alphabets with letters drawn like Latin ones.
+_LATIN_TWINS = ("GREEK", "CYRILLIC", "ARMENIAN", "COPTIC", "CHEROKEE", "LISU", "GEORGIAN",
+                "CANADIAN", "DESERET", "OSAGE", "OLD", "GOTHIC", "CARIAN", "LYCIAN", "LYDIAN")
+
+
+def _mixes_alphabets(name):
+    """One word written half in Latin letters and half in Greek, Cyrillic...:
+    nobody's name, and how a name is copied so that it looks the same."""
+    for word in unicodedata.normalize("NFKC", name).split():
+        scripts = {unicodedata.name(ch, "").split(" ")[0] for ch in word if ch.isalpha()}
+        if "LATIN" in scripts and scripts.intersection(_LATIN_TWINS):
+            return True
+    return False
 
 
 def _name_taken_by_teammate(user_id, name):
@@ -14188,6 +14257,9 @@ def _validate_display_name(value):
     if _UNSAFE_NAME.search(cleaned):
         return False, ("Try something without a web address or a long string of "
                        "numbers in it.") + help_line
+    if _mixes_alphabets(cleaned):
+        return False, ("That mixes letters from two alphabets in one word. "
+                       "Try one alphabet for each word.") + help_line
     if _is_reserved_name(cleaned):
         return False, ("That name is saved for Rickie and the StreakFit team. If it's "
                        "really yours, add an initial.") + help_line
@@ -15182,6 +15254,14 @@ def _sweep_moderation_evidence(now=None):
             db.select(Report).where(Report.id == row.report_id).with_for_update()
             .execution_options(populate_existing=True)).scalar_one_or_none()
         if report is not None and report.legal_hold:
+            held += 1
+            continue
+        # The one copy of a photo serves every report about it, so a hold on
+        # any of those reports keeps it.
+        if row.ciphertext is not None and db.session.execute(
+                db.select(Report.id).join(PhotoEvidence, PhotoEvidence.report_id == Report.id)
+                .where(PhotoEvidence.photo_public_id == row.photo_public_id,
+                       Report.legal_hold.is_(True)).limit(1)).scalar() is not None:
             held += 1
             continue
         row.ciphertext = None
@@ -18624,7 +18704,9 @@ def _coach_crisis_override():
     the crisis reply instead of the refusal; otherwise None. Nothing is sent
     to the provider or stored, as for any pre-check answer."""
     message = _coach_raw_message()
-    if not message or not _coach_is_crisis(message):
+    # Past the minute's reading allowance nothing is read; the refusal that
+    # follows carries the 988 line.
+    if not message or not _coach_scan_allowed() or not _coach_is_crisis(message):
         return None
     app.logger.info("event=coach_precheck kind=crisis path=refused")
     return _coach_crisis_response()

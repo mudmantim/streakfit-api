@@ -1037,3 +1037,62 @@ def test_a_closed_appeal_cannot_be_decided_again(client, team, admin_env):
         ModerationAction.action.like('appeal_%')).count() == 1
     db.session.refresh(ap)
     assert (ap.status, ap.outcome, ap.outcome_note) == ('closed', 'overturned', None)
+
+
+# ── One sealed copy per photo (outside test, 2026-12-27) ─────────────────────
+
+def _report_photo_twice(client, team):
+    owner, member, t = team
+    pid = upload(client, member, t['id']).get_json()['photo']['public_id']
+    for _ in range(2):
+        r = client.post('/api/reports', json={
+            'category': 'inappropriate_content', 'subject_type': 'photo',
+            'subject_ref': pid, 'team_id': t['id']}, headers=auth_headers(owner))
+        assert r.status_code == 201, r.get_json()
+    return db.session.query(Report).order_by(Report.id).all()
+
+
+def test_two_reports_of_one_photo_share_one_copy_and_both_can_open_it(
+        client, team, admin_env, evidence_key):
+    from test_team_photos import VALID_JPEG
+    reports = _report_photo_twice(client, team)
+    rows = db.session.query(PhotoEvidence).all()
+    assert len(rows) == 2 and sum(r.ciphertext is not None for r in rows) == 1
+    for rep in reports:
+        r = client.get(f'/api/admin/reports/{rep.public_id}/photo-evidence', headers=ADMIN)
+        assert r.status_code == 200 and r.get_data() == VALID_JPEG
+
+
+def test_a_hold_on_the_first_report_keeps_the_shared_copy(client, team, admin_env, evidence_key):
+    import app as app_module
+    first, second = _report_photo_twice(client, team)
+    first.legal_hold = True
+    past = datetime.utcnow() - timedelta(days=1)
+    for row in db.session.query(PhotoEvidence).all():
+        row.expires_at = past
+    db.session.commit()
+    app_module._sweep_moderation_evidence()
+    db.session.commit()
+    url = '/api/admin/reports/{}/photo-evidence'
+    assert client.get(url.format(first.public_id), headers=ADMIN).status_code == 200
+    # Without the hold its time is up.
+    first.legal_hold = False
+    db.session.commit()
+    assert client.get(url.format(first.public_id), headers=ADMIN).status_code == 404
+    app_module._sweep_moderation_evidence()
+    db.session.commit()
+    assert all(r.ciphertext is None for r in db.session.query(PhotoEvidence).all())
+
+
+def test_a_held_copy_is_not_replaced_by_a_later_report(client, team, admin_env, evidence_key):
+    owner, member, t = team
+    pid = upload(client, member, t['id']).get_json()['photo']['public_id']
+    body = {'category': 'inappropriate_content', 'subject_type': 'photo',
+            'subject_ref': pid, 'team_id': t['id']}
+    client.post('/api/reports', json=body, headers=auth_headers(owner))
+    held = db.session.query(Report).one()
+    held.legal_hold = True
+    db.session.commit()
+    client.post('/api/reports', json=body, headers=auth_headers(owner))
+    row = db.session.query(PhotoEvidence).filter_by(report_id=held.id).one()
+    assert row.ciphertext is not None

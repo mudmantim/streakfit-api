@@ -190,3 +190,5 @@ with the least machinery that works.
   picking a filter visibly changes the image, and the family sees the result.
 
 The site ceiling is checked when a photo is uploaded, not when one is reported: reporting must work even when storage is full, so sealed copies can carry the total somewhat past it. Uploads then stop until it is back under.
+
+One sealed copy is kept per photo, the newest, however many times it is reported; every report about the photo opens that copy, and a legal hold on any of them keeps it. Sealed copies of a deleted photo still count toward its sender's 60 MB.
