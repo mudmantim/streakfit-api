@@ -215,7 +215,7 @@ def test_the_authenticated_and_anonymous_split_is_what_we_intend():
         for group in groups:
             # The coach's app-wide daily cap (2026-12-18) is one shared bucket
             # keyed on a constant: neither per user nor per IP.
-            if group.key_function is appmod._coach_global_key:
+            if group.key_function in (appmod._coach_global_key, appmod._coach_newcomer_key):
                 continue
             target = per_user if group.key_function is appmod.user_or_ip_key else per_ip
             target.add(view_name)

@@ -24,12 +24,14 @@ That is not where image bytes belong at scale, and it is the correct call here:
   uploading, so a row is roughly 200 KB. A four-person family sharing a photo
   each per day, with 30-day retention, is about 25 MB steady state.
 
-Three independent controls bound the growth:
+These controls bound the growth:
 
 | Control | Value | What it bounds |
 |---|---|---|
 | `PHOTO_MAX_UPLOAD_BYTES` | 2 MB | any single upload |
 | `PHOTO_TEAM_QUOTA_BYTES` | 150 MB | live photos per team |
+| `PHOTO_PERSON_QUOTA_BYTES` | 60 MB | live photos one person has shared, across all their teams (teams are unlimited) |
+| `STREAKFIT_PHOTO_TOTAL_MB` | 300 MB | everything stored, whole site, so photos cannot fill the database |
 | `PHOTO_RETENTION_DAYS` | 30 days | how long any photo is served |
 | Rate limits | 8/min, 40/hour per user | how fast photos arrive |
 

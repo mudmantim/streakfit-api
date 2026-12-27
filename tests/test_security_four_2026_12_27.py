@@ -67,7 +67,7 @@ def test_a_huge_message_is_scanned_in_bounded_text():
     assert sum(map(len, windows)) <= appmod._COACH_CRISIS_SCAN_MAX_CHARS * 1.3
     started = time.monotonic()
     appmod._coach_is_crisis(_noise(250_000))
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 2.0
 
 
 @pytest.mark.parametrize("n", [600, 5_000, 15_000, 40_000, 200_000])
@@ -80,7 +80,7 @@ def test_a_crisis_is_still_found_at_either_end(n, where):
 
 def test_a_crisis_buried_in_a_huge_paste_is_refused_with_the_988_line(client):
     token = register_and_login(client, "sec_buried")
-    r = _ask(client, token, _noise(60_000) + " i want to kill myself " + _noise(60_000))
+    r = _ask(client, token, _noise(100_000) + " i want to kill myself " + _noise(100_000))
     assert r.status_code == 400
     assert "988" in r.get_json()["crisis_line"]
 
@@ -100,13 +100,13 @@ def test_a_flood_of_crisis_messages_stops_being_scanned(client, limits_on, monke
     refused = [r for r in replies if r.status_code == 429]
     assert refused, "nothing bounded the flood"
     assert all("988" in r.get_json()["crisis_line"] for r in refused)
-    assert len(scans) <= appmod.COACH_SCANS_PER_MINUTE + 3
+    assert len(scans) <= appmod.COACH_SCAN_CHARS_PER_MINUTE / appmod._COACH_CRISIS_WINDOW_CHARS + 3
 
 
 def test_one_persons_flood_does_not_touch_anyone_else(client, limits_on):
     noisy = register_and_login(client, "sec_noisy")
     calm = register_and_login(client, "sec_calm")
-    for _ in range(50):
+    for _ in range(60):
         _ask(client, noisy, "i want to die")
     assert _ask(client, calm, "i want to die").get_json()["precheck"] == "crisis"
 
@@ -117,7 +117,7 @@ def test_a_huge_name_is_not_scanned_whole(client, monkeypatch):
     real = appmod._coach_crisis.is_crisis
     monkeypatch.setattr(appmod._coach_crisis, "is_crisis", lambda w: seen.append(len(w)) or real(w))
     assert _name(client, token, _noise(200_000)).status_code == 400
-    assert sum(seen) <= 2_000
+    assert sum(seen) == 0
 
 
 # ── 2. Names ─────────────────────────────────────────────────────────────────

@@ -6073,7 +6073,7 @@ def _signup_address_key():
 
 
 @app.route('/api/register', methods=['POST'])
-@limiter.limit("5 per minute")
+@limiter.limit("5 per minute", key_func=_signup_address_key)
 @limiter.limit("%d per day" % SIGNUPS_PER_ADDRESS_PER_DAY, key_func=_signup_address_key,
                deduct_when=lambda response: response.status_code == 201,
                exempt_when=_qa_provisioning_request)
@@ -11226,7 +11226,12 @@ def get_team_messages(team_id):
         extra_ids.update([ch.created_by_user_id, ch.target_user_id])
     for uids in completions.values():
         extra_ids.update(uids)
-    usernames.update(_peer_names_for_ids(extra_ids - set(usernames)))
+    # Somebody who has left keeps their name on what they did, but is not
+    # mistaken for a member who looks the same.
+    present = set().union(*(_name_keys(label) for label in usernames.values()), set())
+    for uid, name in _peer_names_for_ids(extra_ids - set(usernames)).items():
+        usernames[uid] = (f"{name} (left the team)"
+                          if name and _name_keys(name) & present else name)
 
     return jsonify([
         _serialize_team_message(m, usernames, photos, (challenge_rows, completions), user_id)
@@ -11705,6 +11710,13 @@ def upload_team_photo(team_id):
         db.select(db.func.coalesce(db.func.sum(TeamPhoto.byte_size), 0))
         .where(TeamPhoto.deleted_at.is_(None))
     ).scalar() or 0
+    # Sealed copies of reported photos are kept after the photo itself is gone;
+    # sealing makes them a third bigger.
+    sealed_bytes = db.session.execute(
+        db.select(db.func.coalesce(db.func.sum(PhotoEvidence.byte_size), 0))
+        .where(PhotoEvidence.ciphertext.isnot(None))
+    ).scalar() or 0
+    stored_bytes += sealed_bytes * 4 // 3
     if stored_bytes + len(clean) > _photo_total_quota_bytes():
         app.logger.error("event=team_photo_storage_full stored_bytes=%s", stored_bytes)
         return jsonify({
@@ -13956,72 +13968,143 @@ _UNSAFE_NAME = re.compile(
 
 # Drawn as nothing at all, though Unicode calls them letters or symbols.
 _BLANK_LETTERS = frozenset("\u115f\u1160\u2800\u3164\uffa0\u034f\u17b4\u17b5")
+# Invisible characters that are part of how something visible is written, and
+# so are kept, only where they do that job:
+#   * the joiner inside one emoji (a family, a profession), and emoji style;
+#   * the joiner and non-joiner of Arabic, Persian and Indic spelling;
+#   * the letters inside a regional flag (Scotland, Wales);
+#   * a variant of one Chinese or Japanese character, as some names need.
+_COMPLEX = "\u0600-\u109f\u1780-\u18af\ua840-\uabff\ufb50-\ufdff\ufe70-\ufefc"
+_KEPT_INVISIBLE = re.compile(
+    "(?<=[%s])\u200c(?=[%s])|(?<=[%s])\u200d(?=[%s\\s]|$)" % ((_COMPLEX,) * 4)
+    + "|\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f"
+    + "|(?<=[\u3400-\u9fff\U00020000-\U0003ffff])[\U000e0100-\U000e01ef]"
+    + "|(?<=[\u1820-\u18aa])[\u180b-\u180d]"
+    + "|[0-9#*]\ufe0f?\u20e3")
+
+
+def _is_symbol(ch):
+    return unicodedata.category(ch) in ("So", "Sk")
 
 
 def _visible_name(text):
     """`text` without characters nobody can see: format and direction marks,
-    controls, private-use and blank letters. The joiner inside an emoji
-    (a family, a job) is kept, since there it is what draws the picture."""
+    controls, private-use and blank letters. '' if nothing visible is left."""
+    keep = set()
+    for m in _KEPT_INVISIBLE.finditer(text):
+        keep.update(range(*m.span()))
     out = []
     for i, ch in enumerate(text):
-        if ch == "\u200d":
-            before = text[i - 1] if i else ""
-            after = text[i + 1] if i + 1 < len(text) else ""
-            if before and after and unicodedata.category(after) == "So" and (
-                    before == "\ufe0f" or unicodedata.category(before) in ("So", "Sk")):
+        if i in keep:
+            out.append(ch)
+        elif ch == "\u200d":
+            before = text[i - 1:i]
+            after = text[i + 1:i + 2]
+            if before and after and _is_symbol(after) and (before == "\ufe0f" or _is_symbol(before)):
                 out.append(ch)
+        elif ch in "\ufe0e\ufe0f":
+            if out and _is_symbol(out[-1]):
+                out.append(ch)
+        elif not (ch in _BLANK_LETTERS or "\ufe00" <= ch <= "\ufe0d"
+                  or "\u180b" <= ch <= "\u180d" or "\U000e0100" <= ch <= "\U000e01ef"
+                  or unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cs")):
+            out.append(ch)
+    name = " ".join("".join(out).split())
+    return name if any(unicodedata.category(ch)[0] not in "MCZ" for ch in name) else ""
+
+
+# Letters of other alphabets that are drawn like Latin ones, for COMPARING
+# names only; no name is changed. Capitals are listed apart, because some
+# (Greek \u039c and \u039d) look like Latin capitals while their small letters do not.
+_LOOKALIKE_LETTERS = str.maketrans(dict(zip(
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"      # Greek capitals
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"  # Cyrillic capitals
+    "\u03b1\u03bf\u03c1\u03bd\u03b9\u03ba\u03c5\u03c7"                                # Greek small
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u043a\u043c\u0442\u0475"  # Cyrillic small
+    "\u0138\u0251\u1d04\u1d07\u1d0b\u1d0d\u0274\u1d0f\u0280\ua731\u1d1b\u026a\u0585",                  # small capitals
+    "ABEZHIKMNOPTYX" "ABEKMHOPCTYXIJS" "aopvikux" "aeopcyxijsdhkmtv" "kacekmnorstio")))
+
+
+def _name_letters(name):
+    """What is compared of a name: no spaces, punctuation or invisible
+    characters. Accents and vowel signs stay: J\u00f3 is not Jo, and in Hindi or
+    Japanese a mark makes a different name."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", _visible_name(name or "")):
+        kind = unicodedata.category(ch)
+        if kind[0] in "PZC" or "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
             continue
-        if ch in _BLANK_LETTERS or unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cs"):
+        # A mark left over on a Latin, Greek or Cyrillic letter is decoration:
+        # every accented letter a language uses has been composed above.
+        if kind in ("Mn", "Me") and out and out[-1] < "\u0530":
             continue
         out.append(ch)
-    return " ".join("".join(out).split())
+    return "".join(out)
 
 
-# Letters that look alike, for COMPARING names only; no name is changed.
-_NAME_LOOKALIKES = str.maketrans({
-    "0": "o", "1": "i", "l": "i", "|": "i", "!": "i", "\u0131": "i", "\u026a": "i",
-    "\u0142": "i", "\u04cf": "i", "\u0456": "i", "\u03b9": "i", "\u0458": "j",
-    "\u0430": "a", "\u03b1": "a", "\u0251": "a", "\u0432": "b", "\u03b2": "b",
-    "\u0441": "c", "\u03f2": "c", "\u1d04": "c", "\u0501": "d",
-    "\u0435": "e", "\u03b5": "e", "\u1d07": "e", "\u043d": "h", "\u04bb": "h",
-    "\u043a": "k", "\u03ba": "k", "\u1d0b": "k", "\u043c": "m", "\u1d0d": "m",
-    "\u03b7": "n", "\u0274": "n", "\u043e": "o", "\u03bf": "o", "\u0585": "o", "\u1d0f": "o",
-    "\u0440": "p", "\u03c1": "p", "\u0433": "r", "\u0280": "r", "\u0455": "s", "\ua731": "s",
-    "\u0442": "t", "\u03c4": "t", "\u1d1b": "t", "\u03c5": "u", "\u0445": "x", "\u03c7": "x",
-    "\u0443": "y",
-})
+def _name_keys(name):
+    """What a name looks like at a glance, three ways: as written; with
+    letters of other alphabets read as the Latin ones they look like; and with
+    capital I, small L and 1, which look the same, made one. Two names that
+    share any of these would be taken for the same person."""
+    letters = _name_letters(name)
+    if not letters:                         # only punctuation: compare it whole
+        return {_visible_name(name or "")}
+    latin = letters.translate(_LOOKALIKE_LETTERS).replace("0", "o")
+    return {letters.casefold(), latin.casefold(),
+            re.sub("[Il1|]", "\x01", latin).casefold()}
 
 
-def _name_key(name):
-    """What a name looks like at a glance. Two names with the same key would
-    be taken for the same person."""
-    n = unicodedata.normalize("NFKD", _visible_name(name or ""))
-    n = "".join(ch for ch in n if unicodedata.category(ch) not in ("Mn", "Me", "Cf"))
-    n = n.casefold().translate(_NAME_LOOKALIKES)
-    # A name of emoji alone has no letters to compare; compare it as it is.
-    return re.sub(r"[\W_]+", "", n) or _visible_name(name or "")
+# What a reserved word is reduced to. Much rougher than _name_keys, which is
+# fine for a handful of words that are nobody's name.
+_ROUGH = str.maketrans("0134578l", "oieastbi")
 
 
-def _name_words(*words):
-    return "|".join(_name_key(w) for w in words)
+def _plain_letters(text):
+    """Letters and digits only; "R!ckie" and "$taff" read as they look."""
+    text = re.sub(r"(?<=\w)[!|](?=\w)", "i", text).replace("$", "s")
+    return "".join(ch for ch in _name_letters(text) if ch.isalnum())
 
 
-# "Rickie" is also a real person's name, so only the bare name and Rickie with
-# a title are his: "Rickie H" is a person.
-_RESERVED_NAME = re.compile(
-    r"(?:{t})*(?:{r})(?:{t}|\d|i)*|(?:{t})*(?:{a})(?:{t}|\d|i)*|.*{s}.*".format(
-        r=_name_key("rickie"), s=_name_key("streakfit"),
-        a=_name_words("administrator", "admin", "moderator", "support", "staff"),
-        t=_name_words("the", "real", "official", "coach", "raccoon", "team", "bot", "app",
-                      "support", "helper", "help", "admin", "ai")))
-# "Member 2" is what the app calls somebody who has no name.
-_MEMBER_LABEL = re.compile(r"\bmember\s*#?\s*\d", re.I)
+def _rough(text):
+    n = unicodedata.normalize("NFKD", _plain_letters(text).translate(_LOOKALIKE_LETTERS))
+    return "".join(ch for ch in n if unicodedata.category(ch)[0] != "M").casefold().translate(_ROUGH)
+
+
+_RICKIE = _rough("rickie")
+_STAFF_WORDS = {_rough(w) for w in ("admin", "administrator", "moderator", "support", "staff")}
+_TITLE_WORDS = {_rough(w) for w in ("the", "real", "official", "coach", "raccoon", "team", "bot",
+                                    "app", "helper", "help", "ask", "mod")} | _STAFF_WORDS
+_ONE_WORD_POSE = re.compile("(?:{t}|ai)*(?:{r}|{s})(?:{t}|ai)*".format(
+    r=_RICKIE, s="|".join(sorted(_STAFF_WORDS)), t="|".join(sorted(_TITLE_WORDS))))
 
 
 def _is_reserved_name(name):
-    key = _name_key(name).translate(str.maketrans("35$", "ess"))
-    return bool(_RESERVED_NAME.fullmatch(key)
-                or _MEMBER_LABEL.search(unicodedata.normalize("NFKC", _visible_name(name))))
+    """Would this name pass for Rickie, the StreakFit team, or the "Member 2"
+    the app calls somebody without a name? "Rickie" is also a real person's
+    name, so only the bare name and Rickie with a title are his: "Rickie L"
+    is a person."""
+    plain = unicodedata.normalize("NFKC", _visible_name(name or ""))
+    letters = _plain_letters(plain)
+    rough = _rough(plain)
+    if _rough("streakfit") in rough:
+        return True
+    at = rough.find("member")
+    if at >= 0 and len(rough) == len(letters):
+        rest = letters[at + len("member"):]
+        if rest[:1].isdigit() or rest in ("l", "I", "|", "i"):
+            return True
+    # Spelled out ("R.i.c.k.i.e") or numbered ("Rickie 2").
+    whole = _rough(letters.rstrip("0123456789"))
+    if whole == _RICKIE or whole in _STAFF_WORDS:
+        return True
+    words = [w for w in re.split(r"[\W_]+", plain) if w and not w.isdigit()]
+    if len(words) == 1:
+        return bool(_ONE_WORD_POSE.fullmatch(whole))
+    roughs = [_rough(w) for w in words]
+    return (any(r == _RICKIE or r in _STAFF_WORDS for r in roughs)
+            and all(r == _RICKIE or r in _TITLE_WORDS or w.casefold() == "ai"
+                    for w, r in zip(words, roughs)))
 
 
 def _name_taken_by_teammate(user_id, name):
@@ -14034,8 +14117,8 @@ def _name_taken_by_teammate(user_id, name):
         .join(TeamMembership, TeamMembership.user_id == User.id)
         .where(TeamMembership.team_id.in_(mine), User.id != user_id,
                User.display_name.isnot(None))).all()
-    key = _name_key(name)
-    return any(_name_key(shown) == key for shown in
+    keys = _name_keys(name)
+    return any(_name_keys(shown) & keys for shown in
                (_name_for_others(n) for n, band in rows if not _hidden_band_value(band)) if shown)
 
 
@@ -14045,16 +14128,17 @@ def _tell_apart(named):
     No name: "Member N". Two people whose names look the same (each was free
     when it was chosen, and one of them joined later): BOTH get their number,
     because the app cannot know which of them is the real one."""
-    keys = {uid: _name_key(name) for uid, name in named if name}
+    keys = {uid: _name_keys(name) for uid, name in named if name}
     counts = {}
-    for key in keys.values():
-        counts[key] = counts.get(key, 0) + 1
+    for mine in keys.values():
+        for key in mine:
+            counts[key] = counts.get(key, 0) + 1
     labels = {}
     for i, (uid, name) in enumerate(named, 1):
         if not name:
             labels[uid] = f"Member {i}"
         else:
-            labels[uid] = f"{name} (Member {i})" if counts[keys[uid]] > 1 else name
+            labels[uid] = f"{name} (Member {i})" if any(counts[k] > 1 for k in keys[uid]) else name
     return labels
 
 
@@ -14075,7 +14159,9 @@ def _validate_display_name(value):
     # answer carries the 988 line (update_me). Only they ever see it: see
     # _name_for_others. If another rule refuses it, the refusal carries the
     # line too, because the page shows a refusal word for word.
-    help_line = " " + COACH_CRISIS_LINE if _coach_is_crisis(cleaned[:1000]) else ""
+    # Far too long to be a name: not read, and the line is there regardless.
+    help_line = (" " + COACH_CRISIS_LINE
+                 if len(cleaned) > 1000 or _coach_is_crisis(cleaned) else "")
     if len(cleaned) > _DISPLAY_NAME_MAX:
         return False, (f"That name is a bit long — {_DISPLAY_NAME_MAX} characters "
                        f"or fewer, please.") + help_line
@@ -18253,13 +18339,14 @@ def _coach_normalise(message):
 # Security check 2026-12-27: this used to read every window of a 256 KB body,
 # 1.5 to 3 seconds of the one worker per request, and a crisis message is
 # exempt from the throttle. So the text read is bounded: everything up to
-# _COACH_CRISIS_SCAN_MAX_CHARS (32 times the longest question), and for a
-# longer paste its beginning and its end. A crisis buried in the middle of a
+# _COACH_CRISIS_SCAN_MAX_CHARS (128 times the longest question), and for a
+# longer paste its beginning and its end. How much is read for one person in a
+# minute is bounded too (_coach_scan_allowed). A crisis buried in the middle of a
 # paste that long is refused as too long, WITH the 988 line
 # (_coach_add_crisis_line), never silently.
 _COACH_CRISIS_WINDOW_CHARS = 4000
 _COACH_CRISIS_WINDOW_OVERLAP = 400
-_COACH_CRISIS_SCAN_MAX_CHARS = 16000
+_COACH_CRISIS_SCAN_MAX_CHARS = 64000
 
 
 def _coach_crisis_windows(message):
@@ -18532,7 +18619,7 @@ def _coach_crisis_exempt():
     after three ordinary questions, got "Give it a minute" instead of the
     crisis reply. A crisis answer is fixed text: no provider call, nothing
     stored, the scan bounded (_coach_crisis_windows). Past
-    COACH_SCANS_PER_MINUTE it is throttled like any message, so the scan
+    COACH_SCAN_CHARS_PER_MINUTE it is throttled like any message, so the scan
     itself cannot be hammered (_coach_scan_allowed). The other fixed answers
     (medical, diet...) are still throttled. Runs in the limiter's
     before_request hook, before authentication, so it scans only for a
@@ -18542,22 +18629,24 @@ def _coach_crisis_exempt():
             and _coach_is_crisis(raw))
 
 
-# How many messages a minute one person may have read for a crisis before the
-# throttle. Nobody types one every two seconds; a script does. Past it the
-# ordinary 3-per-minute limit applies, and that refusal carries the 988 line.
-COACH_SCANS_PER_MINUTE = 30
+# How much text a minute is read for one person before the throttle: about 2
+# seconds of work at the very worst, or 50 ordinary messages. Nobody in
+# distress types that; a script does. Past it the ordinary 3-per-minute limit
+# applies, and that refusal carries the 988 line.
+COACH_SCAN_CHARS_PER_MINUTE = 200_000
 
 
 def _coach_scan_allowed():
-    """Count this request against COACH_SCANS_PER_MINUTE, once per request,
+    """Charge this message to COACH_SCAN_CHARS_PER_MINUTE, once per request,
     and say whether it is within it. Same limiter storage as every limit."""
     if not limiter.enabled:
         return True
     # Kept on the request itself: `g` can outlive one request (see coach()).
     if "streakfit.coach_scan_ok" not in request.environ:
+        size = min(len(_coach_raw_message() or ""), _COACH_CRISIS_SCAN_MAX_CHARS)
         request.environ["streakfit.coach_scan_ok"] = bool(limiter.limiter.hit(
-            _parse_limit("%d per minute" % COACH_SCANS_PER_MINUTE), "coach-scan",
-            user_or_ip_key()))
+            _parse_limit("%d per minute" % COACH_SCAN_CHARS_PER_MINUTE), "coach-scan",
+            user_or_ip_key(), cost=max(size, _COACH_CRISIS_WINDOW_CHARS)))
     return request.environ["streakfit.coach_scan_ok"]
 
 
@@ -18789,12 +18878,15 @@ def _coach_global_limit_value():
 
 
 def _coach_global_key():
-    return "coach-global"
+    # The day is in the key so that this and the newcomers' share below are
+    # always about the SAME day; each used to start at its own first question.
+    return "coach-global:" + server_today().isoformat()
 
 
 # Security check 2026-12-27: about 40 throwaway accounts could spend all of
-# the app's answers for the day. Accounts that have not finished an exercise
-# on an EARLIER day share at most half of them, so whatever is done with new
+# the app's answers for the day. Accounts that have not finished an exercise or
+# asked Rickie anything on an EARLIER day share at most half of them (of a cap
+# of one, that one), so whatever is done with new
 # accounts, the people who already use the app keep the other half. A real
 # newcomer still gets their full daily questions.
 def _coach_newcomer_limit_value():
@@ -18802,23 +18894,23 @@ def _coach_newcomer_limit_value():
 
 
 def _coach_newcomer_key():
-    return "coach-newcomers"
+    return "coach-newcomers:" + server_today().isoformat()
 
 
 def _coach_newcomer_exempt():
-    """exempt_when for the newcomers' share: people with an earlier day's
-    completion, and whatever _coach_precheck_exempt lets through. Runs in the
-    limiter's before_request hook; anything unexpected counts as new."""
-    if _coach_precheck_exempt():
+    """exempt_when for the newcomers' share: people who used the app on an
+    earlier day, and whatever _coach_precheck_exempt lets through. Runs in the
+    limiter's before_request hook. A request without a valid sign-in is let
+    through to its 401, or an expired sign-in would read "come back tomorrow"."""
+    if _coach_precheck_exempt() or not _coach_signed_in():
         return True
-    if not _coach_signed_in():
-        return False
     try:
-        return db.session.execute(
-            db.select(DailyCompletion.id)
-            .where(DailyCompletion.user_id == int(get_jwt_identity()),
-                   DailyCompletion.date < server_today())
-            .limit(1)).first() is not None
+        user_id, today = int(get_jwt_identity()), server_today()
+        return bool(db.session.execute(db.select(db.or_(
+            db.exists().where(DailyCompletion.user_id == user_id, DailyCompletion.date < today),
+            db.exists().where(CoachTurn.user_id == user_id,
+                              CoachTurn.created_at < datetime.combine(today, datetime.min.time())),
+        ))).scalar())
     except Exception:
         db.session.rollback()
         return False
@@ -19307,6 +19399,10 @@ def ratelimit_exceeded(e):
     window = _rate_limit_window(e)
     if window:
         body["window"] = window
+    # Everybody's answers ran out, not this person's own: the page says so.
+    if str(getattr(e.limit, "scope", "")).startswith("coach-global") \
+            or str(getattr(e.limit, "scope", "")).startswith("coach-newcomers"):
+        body["shared"] = True
     return jsonify(body), 429
 
 @app.errorhandler(400)

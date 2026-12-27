@@ -72,6 +72,20 @@ def run(api, results, scenario):
             f"names={names} (these accounts set no display name, so every "
             f"label must be a Member ordinal)",
         )
+        # Nobody passes for Rickie or a teammate (security check 2026-12-27).
+        # The name is cleared again: later checks expect accounts without one.
+        def rename(role, name):
+            return api.request("PATCH", "/api/me", token=users[role]["token"],
+                               body={"display_name": name})[0]
+
+        posed = {n: rename("a", n) for n in ("Rickie", "R1ckie", "StreakFit Support", "Member 2")}
+        results.check("teams.nobody_passes_for_rickie_or_staff",
+                      all(code == 400 for code in posed.values()), f"statuses={posed}")
+        first, copied = rename("b", "Smoke Pal"), rename("a", "sm0ke pal")
+        cleared = rename("b", None)
+        results.check("teams.teammate_name_cannot_be_copied",
+                      (first, copied, cleared) == (200, 400, 200),
+                      f"first={first} copied={copied} cleared={cleared}")
         results.check(
             "teams.creator_flag_correct",
             any(m["user_id"] == users["a"]["id"] and m["is_creator"] for m in detail["members"]),

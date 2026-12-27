@@ -9601,7 +9601,9 @@ async function _sendCoachMessage(message, context) {
         // Only a daily cap means tomorrow; the per-minute throttle (N3) is
         // over in a minute. The server names the window that was hit.
         var win = result.data && result.data.window;
-        _appendCoachMsg('coach', (win === 'day' || !win)
+        _appendCoachMsg('coach', (result.data && result.data.shared)
+            ? 'Rickie has answered all the questions he can today — come back tomorrow.'
+            : (win === 'day' || !win)
             ? 'You’ve reached today’s question limit — come back tomorrow.'
             : 'That’s a lot of questions at once. Give it a minute, then try again.');
     } else if (result.status !== 200) {

@@ -18,6 +18,7 @@ Rickie call and was SAVED as a coach turn. A one-word RISK/OK screen caught
 
 The Anthropic client is always faked: no test calls the real API.
 """
+import datetime
 import logging
 import types
 
@@ -25,7 +26,7 @@ import pytest
 from flask_jwt_extended import create_access_token
 
 import app as appmod
-from app import CoachTurn, User, db
+from app import CoachTurn, DailyCompletion, User, db
 from conftest import auth_headers
 from test_coach import _FakeResponse
 
@@ -377,6 +378,11 @@ def test_refusal_global_cap(app, client, monkeypatch, limits_on):
     monkeypatch.setenv("STREAKFIT_COACH_GLOBAL_DAILY_CAP", "2")
     cap = _install(monkeypatch, _says("OK"))
     users = [_user(ADULT, f"sc_ref_g{i}") for i in range(3)]
+    # People who used the app before today: newcomers share only half the cap.
+    for uid in [u.id for u in users]:
+        db.session.add(DailyCompletion(user_id=uid, exercise_key="squats",
+                                       date=appmod.server_today() - datetime.timedelta(days=1)))
+    db.session.commit()
     for u in users[:2]:
         assert _ask(client, u, ORDINARY).status_code == 200
     r = _ask(client, users[2], MISSED)

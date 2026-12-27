@@ -29,6 +29,8 @@ Separately, the insight a person taps "tell me more" on was pasted from the requ
 | DB transaction during the wait | none (committed before the call) | `coach()` |
 | Reply ceiling (`STREAKFIT_COACH_MAX_TOKENS`) | ≤ 1024 (a non-streamed 2048-token reply cannot finish in 20 s) | `COACH_MAX_TOKENS_CEILING` |
 | `message` | 1–500 code points after strip; NUL and lone surrogates → 400 `invalid_message`; nothing else altered | `_coach_parse_request` |
+| Crisis check | reads the whole message up to 64,000 characters, otherwise its first and last 32,000 (a longer paste is refused with the 988 line anyway). At most 200,000 characters a minute are read per person (50 ordinary messages); past that the 3-per-minute limit applies, 988 line included | `_coach_crisis_windows`, `_coach_scan_allowed` |
+| New accounts | everybody who did not use the app on an earlier day (no completion, no question to Rickie) shares half of the app-wide daily cap | `_coach_newcomer_limit_value` |
 | Body / field types | a non-object body, or wrong-typed `message`/`context`/insight fields → 400 `invalid_request` | `_coach_parse_request` |
 | Insight | client text > 1000 characters → 400 `context_too_long`. Otherwise it only *selects* the person's own insight (today's or yesterday's; else today's), and only kinds the app offers "tell me more" on (fact, movement, experiment). A riddle or aside is never used. The server's text and category reach the prompt, never the client's | `_coach_insight_for` |
 | Assembled request | ≤ 32,000 characters on every model call (worst legal case 25.6 k measured). The oldest history is dropped first on the first call; a tool round that would exceed it stops instead | `_COACH_CONTEXT_MAX_CHARS` |
