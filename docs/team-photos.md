@@ -188,3 +188,5 @@ with the least machinery that works.
   deletes it on the way out.
 - `make uicheck` — drives the real composer in a browser: the preview paints,
   picking a filter visibly changes the image, and the family sees the result.
+
+The site ceiling is checked when a photo is uploaded, not when one is reported: reporting must work even when storage is full, so sealed copies can carry the total somewhat past it. Uploads then stop until it is back under.

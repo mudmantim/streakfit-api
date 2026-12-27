@@ -5275,7 +5275,9 @@ function _syncDisplayNameField() {
     var help = document.getElementById('display-name-help');
     if (!help) return;
     var calls = currentUser.rickie_calls_you;
-    if (_rickieOff()) {
+    if (currentUser.name_hidden_from_team) {
+        help.textContent = "Your team doesn't see this name; they see a neutral label. You can pick another one here.";
+    } else if (_rickieOff()) {
         // No Rickie to call them anything. What the name still does.
         help.textContent = 'Not your login. Teammates see this if you join a team.';
     } else if (!calls) {
@@ -9602,7 +9604,7 @@ async function _sendCoachMessage(message, context) {
         // over in a minute. The server names the window that was hit.
         var win = result.data && result.data.window;
         _appendCoachMsg('coach', (result.data && result.data.shared)
-            ? 'Rickie has answered all the questions he can today — come back tomorrow.'
+            ? 'Rickie can’t take more questions right now — please try again later, or tomorrow.'
             : (win === 'day' || !win)
             ? 'You’ve reached today’s question limit — come back tomorrow.'
             : 'That’s a lot of questions at once. Give it a minute, then try again.');

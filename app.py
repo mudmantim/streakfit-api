@@ -6230,6 +6230,9 @@ def get_me():
         "username": user.username,
         "display_name": user.display_name,
         "rickie_calls_you": _safe_display_name(user),
+        # A name saved before the 2026-12-27 rules can be one others never see.
+        "name_hidden_from_team": bool(user.display_name
+                                      and _name_for_others(user.display_name) is None),
         "skill_level": user.skill_level,
         "display_mode": user.display_mode,
         "rickie_mode": user.rickie_mode,
@@ -6334,11 +6337,17 @@ def update_me():
         return jsonify({"error": "Provide skill_level, display_mode, rickie_mode, "
                                  "and/or display_name"}), 400
 
+    me = db.session.get(User, int(get_jwt_identity())) if 'display_name' in data else None
+    if (me is not None and data['display_name'] and data['display_name'] == me.display_name
+            and any(f in data for f in fields if f != 'display_name')):
+        # A name saved before today's rules, sent along unchanged with another
+        # setting, must not stop that setting from being saved.
+        data = {k: v for k, v in data.items() if k != 'display_name'}
+
     if 'display_name' in data:
         ok, cleaned = _validate_display_name(data['display_name'])
         if not ok:
             return jsonify({"error": cleaned}), 400
-        me = db.session.get(User, int(get_jwt_identity()))
         # Saving the name you already have is never refused.
         if (cleaned and me is not None and cleaned != me.display_name
                 and _name_taken_by_teammate(me.id, cleaned)):
@@ -6409,6 +6418,9 @@ def update_me():
         "username": user.username,
         "display_name": user.display_name,
         "rickie_calls_you": _safe_display_name(user),
+        # A name saved before the 2026-12-27 rules can be one others never see.
+        "name_hidden_from_team": bool(user.display_name
+                                      and _name_for_others(user.display_name) is None),
         # The name was saved and says they may be hurt: the page shows this.
         "crisis_line": (COACH_CRISIS_LINE if 'display_name' in data
                         and _coach_is_crisis(user.display_name) else None),
@@ -11228,7 +11240,8 @@ def get_team_messages(team_id):
         extra_ids.update(uids)
     # Somebody who has left keeps their name on what they did, but is not
     # mistaken for a member who looks the same.
-    present = set().union(*(_name_keys(label) for label in usernames.values()), set())
+    present = set().union(*(_name_keys(re.sub(r" \(Member [0-9]+\)$", "", label))
+                            for label in usernames.values()), set())
     for uid, name in _peer_names_for_ids(extra_ids - set(usernames)).items():
         usernames[uid] = (f"{name} (left the team)"
                           if name and _name_keys(name) & present else name)
@@ -14031,6 +14044,10 @@ def _name_letters(name):
     Japanese a mark makes a different name."""
     out = []
     for ch in unicodedata.normalize("NFKC", _visible_name(name or "")):
+        # Kept by _visible_name only inside a flag: Scotland's is not Wales's.
+        if "\U000e0020" <= ch <= "\U000e007f":
+            out.append(ch)
+            continue
         kind = unicodedata.category(ch)
         if kind[0] in "PZC" or "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
             continue

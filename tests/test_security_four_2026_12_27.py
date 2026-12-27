@@ -14,7 +14,7 @@ import time
 import pytest
 
 import app as appmod
-from app import DailyCompletion, TeamMembership, TeamPhoto, User, db
+from app import DailyCompletion, TeamPhoto, User, db
 from conftest import auth_headers, register_and_login
 from test_team_photos import upload
 
@@ -229,7 +229,7 @@ def test_one_address_cannot_make_accounts_all_day(client, limits_on):
 
 
 def test_a_failed_signup_does_not_use_up_the_day(client, limits_on):
-    for i in range(appmod.SIGNUPS_PER_ADDRESS_PER_DAY + 3):
+    for _i in range(appmod.SIGNUPS_PER_ADDRESS_PER_DAY + 3):
         _next_minute()
         assert client.post("/api/register", json={"username": "x", "password": "short"},
                            headers={"X-Forwarded-For": "203.0.113.7, 10.0.0.1"}).status_code == 400
@@ -310,3 +310,44 @@ def test_a_bad_photo_ceiling_setting_falls_back(monkeypatch):
     for bad in ("", "lots", "-5"):
         monkeypatch.setenv("STREAKFIT_PHOTO_TOTAL_MB", bad)
         assert appmod._photo_total_quota_bytes() == appmod.PHOTO_TOTAL_QUOTA_MB_DEFAULT * 1024 * 1024
+
+
+# ── Second outside test (Codex, 2026-12-27, on the final version) ────────────
+
+def test_an_old_name_sent_along_does_not_block_another_setting(client):
+    token = register_and_login(client, "legacy_name")
+    user = User.query.filter_by(username="legacy_name").one()
+    user.display_name = "Staff"
+    db.session.commit()
+    h = auth_headers(token)
+    assert client.get("/api/me", headers=h).get_json()["name_hidden_from_team"] is True
+    r = client.patch("/api/me", json={"display_name": "Staff", "display_mode": "bright"}, headers=h)
+    assert r.status_code == 200 and r.get_json()["display_mode"] == "bright"
+    # Choosing it again on its own is still refused, with the reason.
+    assert client.patch("/api/me", json={"display_name": "Staff"}, headers=h).status_code == 400
+    r = client.patch("/api/me", json={"display_name": "Sam"}, headers=h)
+    assert r.status_code == 200 and r.get_json()["name_hidden_from_team"] is False
+
+
+def test_different_regional_flags_are_different_names():
+    scotland = "Rae \U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"
+    wales = "Rae \U0001f3f4\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f"
+    assert not appmod._name_keys(scotland) & appmod._name_keys(wales)
+    assert appmod._name_keys(scotland) & appmod._name_keys(scotland.lower())
+
+
+def test_someone_who_left_is_told_apart_from_two_members_with_the_name(client):
+    tokens = [register_and_login(client, f"left_{i}") for i in range(3)]
+    for t in tokens:
+        assert client.patch("/api/me", json={"display_name": "Rae"}, headers=auth_headers(t)).status_code == 200
+    a, b, c = tokens
+    team = client.post("/api/teams", json={"name": "Walkers"}, headers=auth_headers(a)).get_json()["team"]
+    path = f"/api/teams/{team['id']}"
+    for t in (b, c):
+        r = client.post(path + "/join", json={"code": team["invite_code"]}, headers=auth_headers(t))
+        assert r.status_code in (200, 201), r.get_json()
+    r = client.post(path + "/challenges", json={"preset_key": appmod.CHALLENGE_PRESETS[0]["key"]}, headers=auth_headers(c))
+    assert r.status_code == 201, r.get_json()
+    assert client.post(path + "/leave", headers=auth_headers(c)).status_code == 200
+    msgs = client.get(path + "/messages", headers=auth_headers(a)).get_json()
+    assert "Rae (left the team)" in {m.get("sender_username") for m in msgs}

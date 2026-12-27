@@ -122,3 +122,5 @@ The client never retries automatically. A 429 shows "You've reached today's ques
 ## Rollback
 
 Code only, with no schema step. Rolling back restores D48, the 30 s whole-site freezes, and D53, client text in the system prompt.
+
+Known and accepted (outside testing, 2026-12-27): somebody who used only the coach and then chose "Forget our conversations" counts as new again until they finish an exercise, because nothing about their questions is kept. A first question answered across midnight UTC counts for the later day.
