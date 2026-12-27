@@ -2,6 +2,7 @@ import os
 import math
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import random
@@ -40,6 +41,7 @@ from flask_jwt_extended import (JWTManager, create_access_token, jwt_required,
                                get_jwt_identity, verify_jwt_in_request)
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from limits import parse as _parse_limit
 from limits.storage import MemoryStorage, RedisStorage, Storage
 import anthropic as _anthropic_lib
 import httpcore as _httpcore
@@ -6049,8 +6051,32 @@ def _qa_provisioning_request():
     return any(t and hmac.compare_digest(sent.encode(), t.encode()) for t in tokens)
 
 
+# New accounts one address may make in a day (security check 2026-12-27).
+# Generous on purpose: a household, a classroom or a phone network can share an
+# address. Only an account that was really made is counted.
+SIGNUPS_PER_ADDRESS_PER_DAY = 30
+
+
+def _signup_address_key():
+    """The caller's address; for IPv6 its /64, since one home holds a whole
+    /64 and could otherwise use a new address for every account."""
+    raw = get_remote_address()
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw
+    if ip.version == 6 and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    if ip.version == 6:
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 @app.route('/api/register', methods=['POST'])
-@limiter.limit("5 per minute")
+@limiter.limit("5 per minute", key_func=_signup_address_key)
+@limiter.limit("%d per day" % SIGNUPS_PER_ADDRESS_PER_DAY, key_func=_signup_address_key,
+               deduct_when=lambda response: response.status_code == 201,
+               exempt_when=_qa_provisioning_request)
 def register():
     fields = _credential_fields('username', 'password')
     if fields is None or not fields[0] or not fields[1]:
@@ -6204,6 +6230,9 @@ def get_me():
         "username": user.username,
         "display_name": user.display_name,
         "rickie_calls_you": _safe_display_name(user),
+        # A name saved before the 2026-12-27 rules can be one others never see.
+        "name_hidden_from_team": bool(user.display_name
+                                      and _name_for_others(user.display_name) is None),
         "skill_level": user.skill_level,
         "display_mode": user.display_mode,
         "rickie_mode": user.rickie_mode,
@@ -6308,10 +6337,23 @@ def update_me():
         return jsonify({"error": "Provide skill_level, display_mode, rickie_mode, "
                                  "and/or display_name"}), 400
 
+    me = db.session.get(User, int(get_jwt_identity())) if 'display_name' in data else None
+    if (me is not None and data['display_name'] and data['display_name'] == me.display_name
+            and any(f in data for f in fields if f != 'display_name')):
+        # A name saved before today's rules, sent along unchanged with another
+        # setting, must not stop that setting from being saved.
+        data = {k: v for k, v in data.items() if k != 'display_name'}
+
     if 'display_name' in data:
         ok, cleaned = _validate_display_name(data['display_name'])
         if not ok:
             return jsonify({"error": cleaned}), 400
+        # Saving the name you already have is never refused.
+        if (cleaned and me is not None and cleaned != me.display_name
+                and _name_taken_by_teammate(me.id, cleaned)):
+            return jsonify({"error": "Somebody on your team already goes by that. "
+                                     "Try adding an initial."
+                                     + (" " + COACH_CRISIS_LINE if _coach_is_crisis(cleaned) else "")}), 400
 
     if 'skill_level' in data and (not isinstance(data['skill_level'], str)
                                   or data['skill_level'] not in VALID_SKILL_LEVELS):
@@ -6376,6 +6418,9 @@ def update_me():
         "username": user.username,
         "display_name": user.display_name,
         "rickie_calls_you": _safe_display_name(user),
+        # A name saved before the 2026-12-27 rules can be one others never see.
+        "name_hidden_from_team": bool(user.display_name
+                                      and _name_for_others(user.display_name) is None),
         # The name was saved and says they may be hurt: the page shows this.
         "crisis_line": (COACH_CRISIS_LINE if 'display_name' in data
                         and _coach_is_crisis(user.display_name) else None),
@@ -8387,6 +8432,21 @@ PHOTO_CAPTION_MAX = 140
 # at the rate limit would otherwise reach gigabytes. A real family will never
 # approach this; an abusive account hits a clear wall instead of a bill.
 PHOTO_TEAM_QUOTA_BYTES = 150 * 1024 * 1024      # 150 MB of live photos per team
+# Teams are unlimited (TEAM_FREE_TEAM_COUNT_CAP), so a team quota alone bounds
+# nothing for one determined person (security check 2026-12-27). A photo is
+# about 200 KB and lasts 30 days: 60 MB is ten a day, every day, across all of
+# somebody's teams.
+PHOTO_PERSON_QUOTA_BYTES = 60 * 1024 * 1024
+# And a ceiling for the whole site, so that photos can never fill the database
+# everything else depends on. Raise STREAKFIT_PHOTO_TOTAL_MB with the plan.
+PHOTO_TOTAL_QUOTA_MB_DEFAULT = 300
+
+
+def _photo_total_quota_bytes():
+    """STREAKFIT_PHOTO_TOTAL_MB in bytes; the default when unset or unusable."""
+    raw = os.environ.get("STREAKFIT_PHOTO_TOTAL_MB", "").strip()
+    mb = int(raw) if raw.isascii() and raw.isdigit() else PHOTO_TOTAL_QUOTA_MB_DEFAULT
+    return mb * 1024 * 1024
 
 # Start-of-frame markers carry the dimensions. DHT/JPG/DAC are not SOF despite
 # sitting in the same numeric range.
@@ -9843,11 +9903,9 @@ def get_team(team_id):
     # Numbered AFTER the sort, so the labels read 1, 2, 3 down the list a
     # person actually sees. Assigning them during the build produced
     # ["Member 2", "Member 1"] — correct and stable, and confusing to read.
-    ordinal = 0
+    labels = _tell_apart([(mem["user_id"], mem["name"]) for mem in members])
     for mem in members:
-        ordinal += 1
-        if not mem["name"]:
-            mem["name"] = f"Member {ordinal}"
+        mem["name"] = labels[mem["user_id"]]
         # DEPRECATED COMPATIBILITY KEY, and deliberately not a username.
         #
         # A browser holding an older app.js from its service-worker cache
@@ -10914,8 +10972,7 @@ def _team_peer_labels(team_id):
     named = [(uid, _name_for_others(display)) for uid, display, _, band in rows
              if not _hidden_band_value(band)]
     named.sort(key=lambda r: (r[0] != creator_id, r[0]))
-    return {uid: (name or f"Member {i}")
-            for i, (uid, name) in enumerate(named, 1)}
+    return _tell_apart(named)
 
 
 def _usernames_for_ids(user_ids):
@@ -11181,7 +11238,13 @@ def get_team_messages(team_id):
         extra_ids.update([ch.created_by_user_id, ch.target_user_id])
     for uids in completions.values():
         extra_ids.update(uids)
-    usernames.update(_peer_names_for_ids(extra_ids - set(usernames)))
+    # Somebody who has left keeps their name on what they did, but is not
+    # mistaken for a member who looks the same.
+    present = set().union(*(_name_keys(re.sub(r" \(Member [0-9]+\)$", "", label))
+                            for label in usernames.values()), set())
+    for uid, name in _peer_names_for_ids(extra_ids - set(usernames)).items():
+        usernames[uid] = (f"{name} (left the team)"
+                          if name and _name_keys(name) & present else name)
 
     return jsonify([
         _serialize_team_message(m, usernames, photos, (challenge_rows, completions), user_id)
@@ -11641,6 +11704,46 @@ def upload_team_photo(team_id):
             "message": "This team's photo album is full. Older photos free up space as they expire.",
         }), 507
 
+    person_bytes = db.session.execute(
+        db.select(db.func.coalesce(db.func.sum(TeamPhoto.byte_size), 0))
+        .where(TeamPhoto.sender_user_id == user_id, TeamPhoto.deleted_at.is_(None),
+               db.or_(TeamPhoto.expires_at.is_(None),
+                      TeamPhoto.expires_at > datetime.utcnow()))
+    ).scalar() or 0
+    # Sealed copies of their reported photos are still their storage.
+    person_bytes += db.session.execute(
+        db.select(db.func.coalesce(db.func.sum(PhotoEvidence.byte_size), 0))
+        .join(TeamPhoto, TeamPhoto.public_id == PhotoEvidence.photo_public_id)
+        .where(TeamPhoto.sender_user_id == user_id, TeamPhoto.deleted_at.isnot(None),
+               PhotoEvidence.ciphertext.isnot(None))
+    ).scalar() or 0
+    if person_bytes + len(clean) > PHOTO_PERSON_QUOTA_BYTES:
+        return jsonify({
+            "error": "person_photo_quota_reached",
+            "message": "You've shared as many photos as we can keep for now. "
+                       "Delete an older one, or wait for one to expire.",
+        }), 507
+
+    # What is really stored, expired-but-not-yet-swept photos included: this
+    # one protects the database, not an album.
+    stored_bytes = db.session.execute(
+        db.select(db.func.coalesce(db.func.sum(TeamPhoto.byte_size), 0))
+        .where(TeamPhoto.deleted_at.is_(None))
+    ).scalar() or 0
+    # Sealed copies of reported photos are kept after the photo itself is gone;
+    # sealing makes them a third bigger.
+    sealed_bytes = db.session.execute(
+        db.select(db.func.coalesce(db.func.sum(PhotoEvidence.byte_size), 0))
+        .where(PhotoEvidence.ciphertext.isnot(None))
+    ).scalar() or 0
+    stored_bytes += sealed_bytes * 4 // 3
+    if stored_bytes + len(clean) > _photo_total_quota_bytes():
+        app.logger.error("event=team_photo_storage_full stored_bytes=%s", stored_bytes)
+        return jsonify({
+            "error": "photo_storage_full",
+            "message": "Photo sharing is full right now. Please try again later.",
+        }), 507
+
     now = datetime.utcnow()
     photo = TeamPhoto(
         public_id=_new_photo_public_id(),
@@ -11976,8 +12079,35 @@ def _capture_photo_evidence(report, photo_public_id):
         row.content_type = photo.content_type or 'image/jpeg'
         row.byte_size = len(photo.image_data)
         row.key_id = key_id
+        # One sealed copy per photo, the newest: reporting the same photo again
+        # and again must not fill the database (outside test, 2026-12-27). The
+        # earlier reports are shown this copy (_photo_evidence_for). A copy
+        # under legal hold is never touched.
+        for older in db.session.execute(
+                db.select(PhotoEvidence).join(Report, Report.id == PhotoEvidence.report_id)
+                .where(PhotoEvidence.photo_public_id == photo_public_id,
+                       PhotoEvidence.ciphertext.isnot(None),
+                       Report.legal_hold.isnot(True))).scalars().all():
+            older.ciphertext = None
+            older.byte_size = 0
+            older.unavailable_reason = 'kept_with_newer_report'
     db.session.add(row)
     return row
+
+
+def _photo_evidence_for(report):
+    """This report's evidence row, or, when its own copy was never made or
+    was replaced, the copy of the same photo another report still keeps."""
+    row = db.session.execute(
+        db.select(PhotoEvidence).where(PhotoEvidence.report_id == report.id)
+    ).scalars().first()
+    if row is None or row.ciphertext is not None or row.purged_at is not None:
+        return row
+    return db.session.execute(
+        db.select(PhotoEvidence)
+        .where(PhotoEvidence.photo_public_id == row.photo_public_id,
+               PhotoEvidence.ciphertext.isnot(None))
+        .order_by(PhotoEvidence.id.desc())).scalars().first() or row
 
 
 def _blocked_ids_for(user_id):
@@ -12929,9 +13059,7 @@ def admin_photo_evidence(public_id):
     ).scalar_one_or_none()
     if report is None:
         abort(404)
-    row = db.session.execute(
-        db.select(PhotoEvidence).where(PhotoEvidence.report_id == report.id)
-    ).scalars().first()
+    row = _photo_evidence_for(report)
 
     def audit(outcome):
         db.session.add(EvidenceAccess(report_id=report.id, evidence_kind='photo',
@@ -13880,6 +14008,226 @@ _UNSAFE_NAME = re.compile(
     re.I)
 
 
+# ── Nobody passes for Rickie, the StreakFit team or a teammate ───────────────
+# (security check 2026-12-27). Teens are on teams, so who is speaking matters.
+
+# Drawn as nothing at all, though Unicode calls them letters or symbols.
+_BLANK_LETTERS = frozenset("\u115f\u1160\u2800\u3164\uffa0\u034f\u17b4\u17b5")
+# Invisible characters that are part of how something visible is written, and
+# so are kept, only where they do that job:
+#   * the joiner inside one emoji (a family, a profession), and emoji style;
+#   * the joiner and non-joiner of Arabic, Persian and Indic spelling;
+#   * the letters inside a regional flag (Scotland, Wales);
+#   * a variant of one Chinese or Japanese character, as some names need.
+_COMPLEX = "\u0600-\u109f\u1780-\u18af\ua840-\uabff\ufb50-\ufdff\ufe70-\ufefc"
+_KEPT_INVISIBLE = re.compile(
+    "(?<=[%s])\u200c(?=[%s])|(?<=[%s])\u200d(?=[%s\\s]|$)" % ((_COMPLEX,) * 4)
+    + "|\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f"
+    + "|(?<=[\u3400-\u9fff\U00020000-\U0003ffff])[\U000e0100-\U000e01ef]"
+    + "|(?<=[\u1820-\u18aa])[\u180b-\u180d\u180f]"
+    + "|[0-9#*]\ufe0f?\u20e3")
+
+
+def _kind(ch):
+    """The character's category. An emoji newer than this Python's tables
+    counts as the symbol it is, not as an unassigned code point."""
+    kind = unicodedata.category(ch)
+    return "So" if kind == "Cn" and "\U0001f000" <= ch <= "\U0001faff" else kind
+
+
+def _is_symbol(ch):
+    return _kind(ch) in ("So", "Sk")
+
+
+def _visible_name(text):
+    """`text` without characters nobody can see: format and direction marks,
+    controls, private-use and blank letters. '' if nothing visible is left."""
+    keep = set()
+    for m in _KEPT_INVISIBLE.finditer(text):
+        keep.update(range(*m.span()))
+    out = []
+    for i, ch in enumerate(text):
+        if i in keep:
+            out.append(ch)
+        elif ch == "\u200d":
+            before = text[i - 1:i]
+            after = text[i + 1:i + 2]
+            if before and after and _is_symbol(after) and (before == "\ufe0f" or _is_symbol(before)):
+                out.append(ch)
+        elif ch in "\ufe0e\ufe0f":
+            if out and _is_symbol(out[-1]):
+                out.append(ch)
+        elif not (ch in _BLANK_LETTERS or "\ufe00" <= ch <= "\ufe0d"
+                  or "\u180b" <= ch <= "\u180d" or ch == "\u180f"
+                  or "\U000e0100" <= ch <= "\U000e01ef"
+                  or _kind(ch) in ("Cf", "Cc", "Co", "Cs", "Cn")
+                  # An accent with nothing under it.
+                  or (_kind(ch) in ("Mn", "Me") and (not out or out[-1].isspace()))):
+            out.append(ch)
+    name = " ".join("".join(out).split())
+    return name if any(_kind(ch)[0] not in "MCZ" for ch in name) else ""
+
+
+# Letters of other alphabets that are drawn like Latin ones, for COMPARING
+# names only; no name is changed. Capitals are listed apart, because some
+# (Greek \u039c and \u039d) look like Latin capitals while their small letters do not.
+_LOOKALIKE_LETTERS = str.maketrans(dict(zip(
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"      # Greek capitals
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"  # Cyrillic capitals
+    "\u03b1\u03bf\u03c1\u03bd\u03b9\u03ba\u03c5\u03c7"                                # Greek small
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u043a\u043c\u0442\u0475"  # Cyrillic small
+    "\u0138\u0251\u1d04\u1d07\u1d0b\u1d0d\u0274\u1d0f\u0280\ua731\u1d1b\u026a\u0585"                   # small capitals
+    "\u04cf\u04c0",                                                # palochka
+    "ABEZHIKMNOPTYX" "ABEKMHOPCTYXIJS" "aopvikux" "aeopcyxijsdhkmtv" "kacekmnorstio" "lI")))
+
+
+def _name_letters(name):
+    """What is compared of a name: no spaces, punctuation or invisible
+    characters. Accents and vowel signs stay: J\u00f3 is not Jo, and in Hindi or
+    Japanese a mark makes a different name."""
+    out = []
+    text = unicodedata.normalize("NFKC", _visible_name(name or ""))
+    # A keycap emoji is one sign, not the digit or star printed on it.
+    text = re.sub("([0-9#*])\ufe0f?\u20e3", lambda m: chr(0x2460 + ord(m.group(1))), text)
+    for ch in text:
+        # Kept by _visible_name only inside a flag: Scotland's is not Wales's.
+        if "\U000e0020" <= ch <= "\U000e007f":
+            out.append(ch)
+            continue
+        kind = _kind(ch)
+        if kind[0] in "PZC" or "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
+            continue
+        # A mark left over on a Latin, Greek or Cyrillic letter is decoration:
+        # every accented letter a language uses has been composed above.
+        if kind in ("Mn", "Me") and out and out[-1].translate(_LOOKALIKE_LETTERS) < "\u0530":
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _name_keys(name):
+    """What a name looks like at a glance, three ways: as written; with
+    letters of other alphabets read as the Latin ones they look like; and with
+    capital I, small L and 1, which look the same, made one. Two names that
+    share any of these would be taken for the same person."""
+    letters = _name_letters(name)
+    if not letters:                         # only punctuation: compare it whole
+        return {_visible_name(name or "")}
+    latin = letters.translate(_LOOKALIKE_LETTERS).replace("0", "o")
+    return {letters.casefold(), latin.casefold(),
+            re.sub("[Il1|]", "\x01", latin).casefold()}
+
+
+# What a reserved word is reduced to. Much rougher than _name_keys, which is
+# fine for a handful of words that are nobody's name.
+_ROUGH = str.maketrans("0134578l\u0131", "oieastbii")
+
+
+def _plain_letters(text):
+    """Letters and digits only; "R!ckie" and "$taff" read as they look."""
+    text = re.sub(r"(?<=\w)[!|](?=\w)", "i", text).replace("$", "s")
+    return "".join(ch for ch in _name_letters(text) if ch.isalnum())
+
+
+def _rough(text):
+    n = unicodedata.normalize("NFKD", _plain_letters(text).translate(_LOOKALIKE_LETTERS))
+    return "".join(ch for ch in n if unicodedata.category(ch)[0] != "M").casefold().translate(_ROUGH)
+
+
+_RICKIE = _rough("rickie")
+_STAFF_WORDS = {_rough(w) for w in ("admin", "administrator", "moderator", "support", "staff")}
+_TITLE_WORDS = {_rough(w) for w in ("the", "real", "official", "coach", "raccoon", "team", "bot",
+                                    "app", "helper", "help", "ask", "mod")} | _STAFF_WORDS
+_ONE_WORD_POSE = re.compile("(?:{t}|ai)*(?:{r}|{s})(?:{t}|ai)*".format(
+    r=_RICKIE, s="|".join(sorted(_STAFF_WORDS)), t="|".join(sorted(_TITLE_WORDS))))
+
+
+# The same without "AI", for words run together: "Rickie A. L." is a person.
+_SPELLED_OUT_POSE = re.compile(_ONE_WORD_POSE.pattern.replace("|ai)*", ")*"))
+_LIKE_A_NUMBER = re.compile(r"[0-9]|[il|!o0-9]+$", re.IGNORECASE)
+
+
+def _says_member_number(plain):
+    """Does it say "Member 2" anywhere, or something drawn like it?"""
+    signs = [ch for ch in plain if ch.isalnum() or ch in "|!"]
+    folded = "".join((_rough(ch) or "\0")[0] for ch in signs)
+    after = "".join(signs).translate(_LOOKALIKE_LETTERS)
+    return any(_LIKE_A_NUMBER.match(after[m.end():]) for m in re.finditer("member", folded))
+
+
+def _is_reserved_name(name):
+    """Would this name pass for Rickie, the StreakFit team, or the "Member 2"
+    the app calls somebody without a name? "Rickie" is also a real person's
+    name, so only the bare name and Rickie with a title are his: "Rickie L"
+    is a person."""
+    plain = unicodedata.normalize("NFKC", _visible_name(name or ""))
+    if _rough("streakfit") in _rough(plain) or _says_member_number(plain):
+        return True
+    # Spelled out ("R.i.c.k.i.e") or numbered ("Rickie 2").
+    whole = _rough(_plain_letters(plain).rstrip("0123456789"))
+    if _SPELLED_OUT_POSE.fullmatch(whole):
+        return True
+    # Word by word, once with "Rick-ie" as one word and once as two.
+    for words in (plain.split(), re.split(r"[\W_]+", plain)):
+        words = [w for w in (_plain_letters(w).rstrip("0123456789") for w in words) if w]
+        posing = [bool(_ONE_WORD_POSE.fullmatch(_rough(w))) for w in words]
+        if any(posing) and all(
+                pose or _rough(w) in _TITLE_WORDS or w.casefold() == "ai"
+                for w, pose in zip(words, posing)):
+            return True
+    return False
+
+
+# Alphabets with letters drawn like Latin ones.
+_LATIN_TWINS = ("GREEK", "CYRILLIC", "ARMENIAN", "COPTIC", "CHEROKEE", "LISU", "GEORGIAN",
+                "CANADIAN", "DESERET", "OSAGE", "OLD", "GOTHIC", "CARIAN", "LYCIAN", "LYDIAN")
+
+
+def _mixes_alphabets(name):
+    """One word written half in Latin letters and half in Greek, Cyrillic...:
+    nobody's name, and how a name is copied so that it looks the same."""
+    for word in unicodedata.normalize("NFKC", name).split():
+        scripts = {unicodedata.name(ch, "").split(" ")[0] for ch in word if ch.isalpha()}
+        if "LATIN" in scripts and scripts.intersection(_LATIN_TWINS):
+            return True
+    return False
+
+
+def _name_taken_by_teammate(user_id, name):
+    """Does somebody on one of this person's teams already go by `name`?
+    A teammate the team cannot see (_is_hidden_member) never counts, so the
+    answer says nothing about them."""
+    mine = db.select(TeamMembership.team_id).where(TeamMembership.user_id == user_id)
+    rows = db.session.execute(
+        db.select(User.display_name, User.age_band).distinct()
+        .join(TeamMembership, TeamMembership.user_id == User.id)
+        .where(TeamMembership.team_id.in_(mine), User.id != user_id,
+               User.display_name.isnot(None))).all()
+    keys = _name_keys(name)
+    return any(_name_keys(shown) & keys for shown in
+               (_name_for_others(n) for n, band in rows if not _hidden_band_value(band)) if shown)
+
+
+def _tell_apart(named):
+    """{id: label} for one team's [(id, name or None)] in roster order.
+
+    No name: "Member N". Two people whose names look the same (each was free
+    when it was chosen, and one of them joined later): BOTH get their number,
+    because the app cannot know which of them is the real one."""
+    keys = {uid: _name_keys(name) for uid, name in named if name}
+    counts = {}
+    for mine in keys.values():
+        for key in mine:
+            counts[key] = counts.get(key, 0) + 1
+    labels = {}
+    for i, (uid, name) in enumerate(named, 1):
+        if not name:
+            labels[uid] = f"Member {i}"
+        else:
+            labels[uid] = f"{name} (Member {i})" if any(counts[k] > 1 for k in keys[uid]) else name
+    return labels
+
+
 def _validate_display_name(value):
     """(ok, cleaned_or_error). `None` / "" clears it and falls back."""
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -13890,12 +14238,16 @@ def _validate_display_name(value):
     # front of a nine-year-old who asked to be called something.
     if not isinstance(value, str):
         return False, "That name needs to be text."
-    cleaned = " ".join(value.split())
+    cleaned = _visible_name(" ".join(value.split()))
+    if not cleaned:
+        return False, "That name wouldn't show up. Try one people can see."
     # A name that says the person may be hurt is saved like any other, and the
     # answer carries the 988 line (update_me). Only they ever see it: see
     # _name_for_others. If another rule refuses it, the refusal carries the
     # line too, because the page shows a refusal word for word.
-    help_line = " " + COACH_CRISIS_LINE if _coach_is_crisis(cleaned) else ""
+    # Far too long to be a name: not read, and the line is there regardless.
+    help_line = (" " + COACH_CRISIS_LINE
+                 if len(cleaned) > 1000 or _coach_is_crisis(cleaned) else "")
     if len(cleaned) > _DISPLAY_NAME_MAX:
         return False, (f"That name is a bit long — {_DISPLAY_NAME_MAX} characters "
                        f"or fewer, please.") + help_line
@@ -13905,6 +14257,12 @@ def _validate_display_name(value):
     if _UNSAFE_NAME.search(cleaned):
         return False, ("Try something without a web address or a long string of "
                        "numbers in it.") + help_line
+    if _mixes_alphabets(cleaned):
+        return False, ("That mixes letters from two alphabets in one word. "
+                       "Try one alphabet for each word.") + help_line
+    if _is_reserved_name(cleaned):
+        return False, ("That name is saved for Rickie and the StreakFit team. If it's "
+                       "really yours, add an initial.") + help_line
     return True, cleaned
 
 
@@ -13917,8 +14275,9 @@ def _name_for_others(display_name):
     person's name to another goes through here: _peer_names_for_ids and
     _team_peer_labels.
     """
-    name = (display_name or "").strip()
-    return None if not name or _coach_is_crisis(name) else name
+    # Names saved before 2026-12-27 are cleaned and checked here as well.
+    name = _visible_name(display_name or "")
+    return None if not name or _coach_is_crisis(name) or _is_reserved_name(name) else name
 
 
 def _safe_display_name(user):
@@ -14895,6 +15254,14 @@ def _sweep_moderation_evidence(now=None):
             db.select(Report).where(Report.id == row.report_id).with_for_update()
             .execution_options(populate_existing=True)).scalar_one_or_none()
         if report is not None and report.legal_hold:
+            held += 1
+            continue
+        # The one copy of a photo serves every report about it, so a hold on
+        # any of those reports keeps it.
+        if row.ciphertext is not None and db.session.execute(
+                db.select(Report.id).join(PhotoEvidence, PhotoEvidence.report_id == Report.id)
+                .where(PhotoEvidence.photo_public_id == row.photo_public_id,
+                       Report.legal_hold.is_(True)).limit(1)).scalar() is not None:
             held += 1
             continue
         row.ciphertext = None
@@ -18063,12 +18430,20 @@ def _coach_normalise(message):
 # windows of _COACH_CRISIS_WINDOW_CHARS, overlapping by more than the longest
 # phrase a concept spans, so each regex runs over bounded text (about 0.1 s a
 # window at worst, measured over adversarial text; ordinary text about 30 ms:
-# tests/test_coach_crisis_hotfix_2026_12_22.py). The route already limits
-# the entire body to 256 KB. Scan every window within that limit, including
-# the middle, checking identical windows only once per message.
+# tests/test_coach_crisis_hotfix_2026_12_22.py). Identical windows are checked
+# only once per message.
+#
+# Security check 2026-12-27: this used to read every window of a 256 KB body,
+# 1.5 to 3 seconds of the one worker per request, and a crisis message is
+# exempt from the throttle. So the text read is bounded: everything up to
+# _COACH_CRISIS_SCAN_MAX_CHARS (128 times the longest question), and for a
+# longer paste its beginning and its end. How much is read for one person in a
+# minute is bounded too (_coach_scan_allowed). A crisis buried in the middle of a
+# paste that long is refused as too long, WITH the 988 line
+# (_coach_add_crisis_line), never silently.
 _COACH_CRISIS_WINDOW_CHARS = 4000
 _COACH_CRISIS_WINDOW_OVERLAP = 400
-_COACH_CRISIS_SCAN_MAX_CHARS = DEFAULT_MAX_BODY_BYTES
+_COACH_CRISIS_SCAN_MAX_CHARS = 64000
 
 
 def _coach_crisis_windows(message):
@@ -18077,8 +18452,14 @@ def _coach_crisis_windows(message):
     step = size - _COACH_CRISIS_WINDOW_OVERLAP
     if len(message) <= size:
         return [message]
-    stop = min(len(message), _COACH_CRISIS_SCAN_MAX_CHARS) - _COACH_CRISIS_WINDOW_OVERLAP
-    return list(dict.fromkeys(message[start:start + size] for start in range(0, stop, step)))
+    if len(message) > _COACH_CRISIS_SCAN_MAX_CHARS:
+        half = _COACH_CRISIS_SCAN_MAX_CHARS // 2
+        parts = (message[:half], message[-half:])
+    else:
+        parts = (message,)
+    return list(dict.fromkeys(
+        part[start:start + size] for part in parts
+        for start in range(0, len(part) - _COACH_CRISIS_WINDOW_OVERLAP, step)))
 
 
 def _coach_is_crisis(message):
@@ -18323,7 +18704,9 @@ def _coach_crisis_override():
     the crisis reply instead of the refusal; otherwise None. Nothing is sent
     to the provider or stored, as for any pre-check answer."""
     message = _coach_raw_message()
-    if not message or not _coach_is_crisis(message):
+    # Past the minute's reading allowance nothing is read; the refusal that
+    # follows carries the 988 line.
+    if not message or not _coach_scan_allowed() or not _coach_is_crisis(message):
         return None
     app.logger.info("event=coach_precheck kind=crisis path=refused")
     return _coach_crisis_response()
@@ -18334,12 +18717,36 @@ def _coach_crisis_exempt():
     crisis message is never throttled. Someone in distress retrying fast, or
     after three ordinary questions, got "Give it a minute" instead of the
     crisis reply. A crisis answer is fixed text: no provider call, nothing
-    stored, the scan bounded (_coach_crisis_windows), so exempting it opens
-    nothing worth hammering. The other fixed answers (medical, diet...) are
-    still throttled. Runs in the limiter's before_request hook, before
-    authentication, so it scans only for a signed-in caller."""
+    stored, the scan bounded (_coach_crisis_windows). Past
+    COACH_SCAN_CHARS_PER_MINUTE it is throttled like any message, so the scan
+    itself cannot be hammered (_coach_scan_allowed). The other fixed answers
+    (medical, diet...) are still throttled. Runs in the limiter's
+    before_request hook, before authentication, so it scans only for a
+    signed-in caller."""
     raw = _coach_raw_message()
-    return bool(raw) and _coach_signed_in() and _coach_is_crisis(raw)
+    return (bool(raw) and _coach_signed_in() and _coach_scan_allowed()
+            and _coach_is_crisis(raw))
+
+
+# How much text a minute is read for one person before the throttle: about 2
+# seconds of work at the very worst, or 50 ordinary messages. Nobody in
+# distress types that; a script does. Past it the ordinary 3-per-minute limit
+# applies, and that refusal carries the 988 line.
+COACH_SCAN_CHARS_PER_MINUTE = 200_000
+
+
+def _coach_scan_allowed():
+    """Charge this message to COACH_SCAN_CHARS_PER_MINUTE, once per request,
+    and say whether it is within it. Same limiter storage as every limit."""
+    if not limiter.enabled:
+        return True
+    # Kept on the request itself: `g` can outlive one request (see coach()).
+    if "streakfit.coach_scan_ok" not in request.environ:
+        size = min(len(_coach_raw_message() or ""), _COACH_CRISIS_SCAN_MAX_CHARS)
+        request.environ["streakfit.coach_scan_ok"] = bool(limiter.limiter.hit(
+            _parse_limit("%d per minute" % COACH_SCAN_CHARS_PER_MINUTE), "coach-scan",
+            user_or_ip_key(), cost=max(size, _COACH_CRISIS_WINDOW_CHARS)))
+    return request.environ["streakfit.coach_scan_ok"]
 
 
 def _coach_precheck_exempt():
@@ -18360,6 +18767,8 @@ def _coach_precheck_exempt():
     raw = data.get("message")
     if not isinstance(raw, str) or not raw.strip() or not _coach_signed_in():
         return False
+    if not _coach_scan_allowed():
+        return False            # a flood: every limit applies, nothing is read
     if _coach_is_crisis(raw.strip()):
         return True
     if len(raw.strip()) > _COACH_MESSAGE_MAX_CHARS:
@@ -18568,7 +18977,42 @@ def _coach_global_limit_value():
 
 
 def _coach_global_key():
-    return "coach-global"
+    # The day is in the key so that this and the newcomers' share below are
+    # always about the SAME day; each used to start at its own first question.
+    return "coach-global:" + server_today().isoformat()
+
+
+# Security check 2026-12-27: about 40 throwaway accounts could spend all of
+# the app's answers for the day. Accounts that have not finished an exercise or
+# asked Rickie anything on an EARLIER day share at most half of them (of a cap
+# of one, that one), so whatever is done with new
+# accounts, the people who already use the app keep the other half. A real
+# newcomer still gets their full daily questions.
+def _coach_newcomer_limit_value():
+    return "%d per day" % max(1, _coach_global_daily_cap() // 2)
+
+
+def _coach_newcomer_key():
+    return "coach-newcomers:" + server_today().isoformat()
+
+
+def _coach_newcomer_exempt():
+    """exempt_when for the newcomers' share: people who used the app on an
+    earlier day, and whatever _coach_precheck_exempt lets through. Runs in the
+    limiter's before_request hook. A request without a valid sign-in is let
+    through to its 401, or an expired sign-in would read "come back tomorrow"."""
+    if _coach_precheck_exempt() or not _coach_signed_in():
+        return True
+    try:
+        user_id, today = int(get_jwt_identity()), server_today()
+        return bool(db.session.execute(db.select(db.or_(
+            db.exists().where(DailyCompletion.user_id == user_id, DailyCompletion.date < today),
+            db.exists().where(CoachTurn.user_id == user_id,
+                              CoachTurn.created_at < datetime.combine(today, datetime.min.time())),
+        ))).scalar())
+    except Exception:
+        db.session.rollback()
+        return False
 
 
 def _coach_parse_request():
@@ -18687,6 +19131,8 @@ def _coach_reached_provider(response):
 @requires_capability(CAP_ASK_RICKIE, on_denied=_coach_crisis_override)
 @limiter.limit(_coach_global_limit_value, key_func=_coach_global_key, scope="coach-global",
                deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
+@limiter.limit(_coach_newcomer_limit_value, key_func=_coach_newcomer_key, scope="coach-newcomers",
+               deduct_when=_coach_reached_provider, exempt_when=_coach_newcomer_exempt)
 @limiter.limit(COACH_USER_DAILY_LIMIT, key_func=user_or_ip_key,
                deduct_when=_coach_reached_provider, exempt_when=_coach_precheck_exempt)
 @limiter.limit(COACH_TEEN_DAILY_LIMIT, key_func=user_or_ip_key, scope="coach-teen",
@@ -19052,6 +19498,10 @@ def ratelimit_exceeded(e):
     window = _rate_limit_window(e)
     if window:
         body["window"] = window
+    # Everybody's answers ran out, not this person's own: the page says so.
+    if str(getattr(e.limit, "scope", "")).startswith("coach-global") \
+            or str(getattr(e.limit, "scope", "")).startswith("coach-newcomers"):
+        body["shared"] = True
     return jsonify(body), 429
 
 @app.errorhandler(400)

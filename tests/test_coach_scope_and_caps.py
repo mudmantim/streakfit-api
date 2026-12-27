@@ -11,11 +11,13 @@
 The Anthropic client is always faked: no test here calls the real API, and an
 unexpected call fails the test.
 """
+import datetime
 import pathlib
 
 import pytest
 
 import app as appmod
+from app import DailyCompletion, User, db
 from conftest import register_and_login, auth_headers
 from test_coach import _install_fake_anthropic
 
@@ -187,6 +189,11 @@ def test_the_global_cap_stops_everyone(client, monkeypatch, limits_on):
     monkeypatch.setenv("STREAKFIT_COACH_GLOBAL_DAILY_CAP", "3")
     _install_fake_anthropic(monkeypatch)
     tokens = [register_and_login(client, f"cap_g{i}") for i in range(4)]
+    # People who used the app before today: newcomers share only half the cap.
+    for uid in [u.id for u in User.query.all()]:
+        db.session.add(DailyCompletion(user_id=uid, exercise_key="squats",
+                                       date=appmod.server_today() - datetime.timedelta(days=1)))
+    db.session.commit()
     for t in tokens[:3]:
         assert _ask(client, t, "how do streaks work").status_code == 200
         _clear_minute_windows()
